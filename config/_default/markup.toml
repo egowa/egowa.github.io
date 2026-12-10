@@ -1,10 +1,9 @@
-# -- Markup --
-# These settings are required for the theme to function.
-
 [goldmark]
   [goldmark.renderer]
     unsafe = true
-
+  [goldmark.parser]
+    [goldmark.parser.attribute]
+      block = true
   [goldmark.extensions]
     [goldmark.extensions.passthrough]
       enable = true
@@ -13,8 +12,11 @@
         inline = [['\(', '\)']]
 
 [highlight]
+  # 색은 테마 CSS(.chroma 클래스)에서 입힌다
   noClasses = false
+  guessSyntax = false
 
 [tableOfContents]
   startLevel = 2
-  endLevel = 4
+  endLevel = 3
+  ordered = false

@@ -1,0 +1,38 @@
+{{ define "view" }}{{ if eq .Section "posts" }}post{{ else }}about{{ end }}{{ end }}
+{{ define "main" }}
+{{- if eq .Section "posts" }}
+{{- $all := (where site.RegularPages "Section" "posts").ByDate -}}
+{{- $prev := false }}{{ $next := false -}}
+{{- range $i, $p := $all }}{{ if eq $p $ }}{{ if gt $i 0 }}{{ $prev = index $all (sub $i 1) }}{{ end }}{{ if lt (add $i 1) (len $all) }}{{ $next = index $all (add $i 1) }}{{ end }}{{ end }}{{ end -}}
+<div class="phead" aria-hidden="true">
+  {{- range slice "day" "dusk" "night" }}{{ partial "cg.html" (dict "k" .) }}{{ end }}
+</div>
+<div class="pwrap">
+  <article class="art">
+    <div class="pmeta">
+      <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "2006.01.02" }}</time>
+      <span>{{ .ReadingTime }}분 읽기</span>
+      {{- with .Params.tags }}<span class="tg">{{ range . }}<a href="{{ (site.GetPage (printf "/tags/%s" (urlize .))).RelPermalink }}">#{{ . }}</a> {{ end }}</span>{{ end }}
+    </div>
+    <h1>{{ .Title }}</h1>
+    <div class="prose">
+      {{ .Content }}
+    </div>
+    <nav class="pn" aria-label="이전 다음 기록">
+      {{- with $prev }}<a href="{{ .RelPermalink }}"><small>◂ 이전 기록</small><span>{{ .Title }}</span></a>{{ end }}
+      {{- with $next }}<a class="r" href="{{ .RelPermalink }}"><small>다음 기록 ▸</small><span>{{ .Title }}</span></a>{{ end }}
+    </nav>
+  </article>
+  {{- if and (ne .Params.toc false) (gt (len (findRE `<a href` .TableOfContents)) 1) }}
+  <aside class="toc" aria-labelledby="toct"><h2 id="toct">목차</h2>{{ .TableOfContents }}</aside>
+  {{- end }}
+</div>
+{{- else }}
+<div class="page">
+  <section class="sheet">
+    <div class="sheet-h"><div><h1>{{ .Title }}</h1></div></div>
+    <div class="prose">{{ .Content }}</div>
+  </section>
+</div>
+{{- end }}
+{{ end }}

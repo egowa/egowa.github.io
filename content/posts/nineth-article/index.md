@@ -1,7 +1,8 @@
 +++
 title = 'NixOS에서 tailscale 설정 선언하기 (feat: headscale, sops-nix)'
 date = 2025-08-18T23:56:13+09:00
-draft = false 
+draft = false
+tags = ['NixOS', 'Tailscale']
 +++
 
 ![NixOS + tailscale + ops-nix](featured.png)

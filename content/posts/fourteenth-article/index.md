@@ -2,6 +2,7 @@
 title = 'Encrypted Client Hello (ECH) 이해하기'
 draft = false 
 date = 2025-08-28T23:58:16+09:00
+tags = ['네트워크', '보안']
 +++
 
 ![ECH를 통한 TLS handshake 수립 과정](featured.webp)

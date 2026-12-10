@@ -1,0 +1,4 @@
+<div class="stage" aria-hidden="true">
+  {{- range slice "day" "dusk" "night" }}{{ partial "cg.html" (dict "k" .) }}{{ end }}
+  <canvas id="fx"></canvas>
+</div>

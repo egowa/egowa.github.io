@@ -1,0 +1,7 @@
+{{- $src := .Destination -}}
+{{- $img := "" -}}
+{{- $u := urls.Parse .Destination -}}
+{{- if not $u.IsAbs }}{{ with .Page.Resources.Get $u.Path }}{{ $img = . }}{{ end }}{{ end -}}
+{{- if $img }}{{ $src = $img.RelPermalink }}{{ end -}}
+<img src="{{ $src }}" alt="{{ .PlainText }}"{{ with .Title }} title="{{ . }}"{{ end }}{{ if and $img (ne $img.MediaType.SubType "svg") }} width="{{ $img.Width }}" height="{{ $img.Height }}"{{ end }} loading="lazy" decoding="async">
+{{- /* */ -}}

@@ -1,7 +1,8 @@
 +++
 title = 'jellyfin user data migration (feat. sqlite3)'
 date = 2025-08-12T05:35:45+09:00
-draft = false 
+draft = false
+tags = ['홈랩']
 +++
 
 # jellyfin의 기존 local 사용자 데이터를 SSO 계정으로 마이그레이션하기 

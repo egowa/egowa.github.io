@@ -1,0 +1,19 @@
+{{ define "view" }}list{{ end }}
+{{ define "main" }}
+{{- $posts := .RegularPages.ByDate.Reverse -}}
+{{- $n := len $posts -}}
+<div class="page">
+  <section class="sheet" aria-labelledby="lt">
+    <div class="sheet-h">
+      <div><h1 id="lt">글 목록</h1><p>불러올 기록을 고르세요. 모두 {{ $n }}개.</p></div>
+      <div class="find"><input id="q" type="search" placeholder="제목, 내용, 태그 검색" aria-label="글 검색"></div>
+    </div>
+    {{ partial "chips.html" (dict "pages" $posts "filter" true) }}
+    <div class="slots" id="slots">
+      {{- range $i, $p := $posts }}{{ partial "slot.html" (dict "page" $p "no" (sub $n $i) "i" $i) }}{{ end }}
+    </div>
+    <p class="empty" id="empty" hidden>찾는 기록이 없어요. 다른 낱말로 찾아 보세요.</p>
+    <div class="aside-mio">{{ partial "face.html" . }}<p id="listsay" data-def="태그를 누르면 같은 주제 글만 모아 볼 수 있어요.">태그를 누르면 같은 주제 글만 모아 볼 수 있어요.</p></div>
+  </section>
+</div>
+{{ end }}

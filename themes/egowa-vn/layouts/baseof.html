@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ko" class="no-js" data-time="day">
+<head>
+{{ partial "head.html" . }}
+</head>
+<body data-view="{{ block "view" . }}page{{ end }}">
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<div class="prog" id="prog"></div>
+{{ partial "stage.html" . }}
+{{ partial "top.html" . }}
+<main id="main">
+{{ block "main" . }}{{ end }}
+</main>
+<footer class="foot">
+  © {{ now.Year }} {{ site.Params.author }} · <a href="{{ "index.xml" | relURL }}">RSS</a> · <a href="{{ site.Params.github }}">GitHub</a> · 안내: {{ site.Params.guide }}
+</footer>
+{{ partial "settings.html" . }}
+<div class="toast" id="toast" role="status"></div>
+{{ $js := resources.Get "js/vn.js" | minify | fingerprint }}
+<script src="{{ $js.RelPermalink }}" integrity="{{ $js.Data.Integrity }}" defer></script>
+</body>
+</html>

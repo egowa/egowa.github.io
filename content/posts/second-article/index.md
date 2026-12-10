@@ -2,6 +2,7 @@
 title = 'GitHub Pages Blog (with Hugo)'
 date = 2025-08-09T02:42:06+09:00
 draft = false
+tags = ['블로그', 'Hugo']
 +++
 
 # 블로그를 시작한 이유 및 구체적인 제작 과정

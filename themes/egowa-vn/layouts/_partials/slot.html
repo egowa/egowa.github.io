@@ -1,0 +1,27 @@
+{{- /* 세이브 슬롯 모양의 글 카드. .page, .no(번호), .i(순서) */ -}}
+{{- $p := .page -}}
+{{- $sum := partial "excerpt.html" (dict "page" $p "len" 110) -}}
+{{- $tags := $p.Params.tags | default slice -}}
+<a class="slot" href="{{ $p.RelPermalink }}" data-tags="{{ $tags | jsonify }}" data-q="{{ $p.Title }} {{ $sum }} {{ delimit $tags " " }}">
+  <div class="thumb">
+    {{- with $p.Resources.GetMatch "featured.*" }}
+      {{- if eq .MediaType.SubType "svg" }}
+      <img class="contain" src="{{ .RelPermalink }}" alt="" loading="lazy">
+      {{- else }}
+      {{- $t := .Fill "720x360 webp Center q78" }}
+      <img src="{{ $t.RelPermalink }}" width="{{ $t.Width }}" height="{{ $t.Height }}" alt="" loading="lazy" decoding="async">
+      {{- end }}
+    {{- else }}
+      {{- $bg := (resources.Get "img/bg/day.webp").Resize "960x webp q75" }}
+      {{- $pos := index (slice "20% 30%" "70% 40%" "40% 60%" "85% 20%" "10% 70%" "55% 25%" "30% 45%" "75% 65%") (mod .i 8) }}
+      <div class="bgcut" style="background-image:url('{{ $bg.RelPermalink }}');background-position:{{ $pos | safeCSS }}"></div>
+    {{- end }}
+    <span class="no">No.{{ printf "%02d" .no }}</span>
+    <span class="st">{{ $p.Date.Format "2006.01.02" }} · {{ $p.ReadingTime }}분</span>
+  </div>
+  <div class="b">
+    <h2>{{ $p.Title }}</h2>
+    <p>{{ $sum }}</p>
+    {{- with $tags }}<div class="tg">{{ range . }}<span>#{{ . }}</span>{{ end }}</div>{{ end }}
+  </div>
+</a>

@@ -1,0 +1,8 @@
+{{- /* 배경 CG 한 장. 시간대(k)에 맞는 그림은 vn.js 가 불러온다 (안 쓰는 시간대 그림은 받지 않음) */ -}}
+{{- $k := .k -}}
+{{- $img := resources.Get (printf "img/bg/%s.webp" $k) -}}
+{{- $sm := $img.Resize "960x webp q80" -}}
+<div class="cg" data-k="{{ $k }}"><div class="ph"></div>
+  <img alt="" data-src="{{ $img.RelPermalink }}" data-srcset="{{ $sm.RelPermalink }} 960w, {{ $img.RelPermalink }} {{ $img.Width }}w" sizes="100vw" width="{{ $img.Width }}" height="{{ $img.Height }}" decoding="async">
+  {{- if eq $k "day" }}<noscript><img alt="" src="{{ $img.RelPermalink }}" style="position:absolute;inset:0"></noscript>{{ end }}
+</div>

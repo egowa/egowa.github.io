@@ -2,6 +2,7 @@
 title = 'niri compositor 사용해보기 (X11 앱 실행 설정 포함)'
 date = 2025-08-19T21:19:22+09:00
 draft = false
+tags = ['Linux']
 +++
 
 ![niri의 overview 기능을 실행한 모습이다.](featured.png)
