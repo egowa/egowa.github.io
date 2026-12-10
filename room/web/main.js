@@ -1,6 +1,11 @@
 // egowa — 원룸 창가 홈랩 책상. Blender에서 구운 방을 불러오고, 화면·LED·빗방울만 실시간으로 그린다.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const $ = q => document.querySelector(q);
 const root = document.documentElement;
@@ -109,6 +114,27 @@ async function boot() {
   });
   const glass = [quad(meta.glass_l, glassMat), quad(meta.glass_r, glassMat)];
   glass.forEach(g => g.renderOrder = 10);
+
+  /* ───────── 마무리: 밝은 곳만 살짝 번지게, 가장자리는 어둡게, 아주 옅은 필름 입자 ───────── */
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 }));
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .3, .5, .9);
+  composer.addPass(bloom);
+  const grade = new ShaderPass({
+    uniforms: { tDiffuse: { value: null }, time: { value: 0 }, aspect: { value: 1 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float time, aspect; varying vec2 vUv;
+      float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main(){
+        vec3 c = texture2D(tDiffuse, vUv).rgb;
+        vec2 q = (vUv - .5) * vec2(aspect, 1.);
+        c *= mix(1., smoothstep(1.25, .25, length(q)), .55);
+        c += (rnd(vUv * 1000. + fract(time) * 37.) - .5) * .008;
+        gl_FragColor = vec4(c, 1.);
+      }`
+  });
+  composer.addPass(grade);
+  composer.addPass(new OutputPass());
 
   /* ───────── 스위치 LED (깜빡임) ───────── */
   const ledTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.2, 'rgba(255,255,255,.8)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
@@ -229,6 +255,7 @@ async function boot() {
     if (portrait && !wasPortrait) pan = panGoal = .62; wasPortrait = portrait;
     fitMonitor();
     const pr = renderer.getPixelRatio(); rt.setSize(Math.round(w * pr), Math.round(h * pr)); glassMat.uniforms.res.value.set(w * pr, h * pr);
+    composer.setPixelRatio(pr); composer.setSize(w, h); grade.uniforms.aspect.value = w / h;
   }
   addEventListener('resize', resize); resize();
 
@@ -312,9 +339,10 @@ async function boot() {
     glassMat.uniforms.time.value = now / 1000;
     // 1) 유리 없이 장면을 그려 두고 2) 유리가 그 장면을 굴절해 비춘다
     glass.forEach(g => g.visible = false); renderer.setRenderTarget(rt); renderer.render(scene, camera);
-    glass.forEach(g => g.visible = true); renderer.setRenderTarget(null); renderer.render(scene, camera);
+    glass.forEach(g => g.visible = true); renderer.setRenderTarget(null);
+    grade.uniforms.time.value = reduce ? 0 : now / 1000; composer.render(dt);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-  window.__room = { select, camera, meta };
+  window.__room = { select, camera, meta, pick: (x, y) => { ndc.set(x / innerWidth * 2 - 1, -(y / innerHeight) * 2 + 1); return pickPort(); } };
 }
