@@ -244,7 +244,8 @@ footer.foot a{color:inherit}
  .menu{top:auto;bottom:calc(max(3.5vh,16px) + 196px);min-width:0}
  .menu a,.menu button{padding:6px 16px 6px 28px;min-height:44px;font-size:18px;background:rgba(10,25,55,.28);backdrop-filter:blur(8px);border-radius:12px;margin-bottom:4px;width:auto}
  .menu small{display:none}
- .box{min-height:132px;padding:24px 18px 20px}
+ .box{min-height:132px;padding:38px 18px 20px}
+ .ctl{top:8px;right:10px}
  .top nav a span,.top nav button span{display:none}
  .row{grid-template-columns:minmax(0,1fr)}
  .prof,.lost{grid-template-columns:minmax(0,1fr)}.pcard{max-width:300px}.lost img{max-width:200px}
