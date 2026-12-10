@@ -1,0 +1,60 @@
+/*
+VOICE   밤늦게 켜 둔 자기 방. 꾸밈말 없이 조용하게.
+IDEA    원룸 창가의 홈랩 책상. 랙의 패치 패널 포트 하나가 글 하나.
+PICTURE Blender로 굽은 3D 방 전체가 화면. 글자는 구석에 작게만.
+COLOUR  방의 색 그대로. 글자는 흰색, 강조는 모니터 테두리의 파랑 하나.
+TYPE    프리텐다드. 기본 페이지는 34 / 19 / 17 / 14.
+*/
+:root{color-scheme:dark;--ink:#ecedf0;--mute:#9a9ca2;--acc:#7aa2ff;--bg:#05060c}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:17px/1.7 "Pretendard Variable",Pretendard,system-ui,sans-serif;-webkit-font-smoothing:antialiased;word-break:keep-all}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--acc);outline-offset:3px;border-radius:4px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sr:focus-within{position:fixed;left:16px;bottom:16px;width:auto;height:auto;clip:auto;z-index:20;background:#111;padding:8px 12px;border-radius:8px}
+
+/* 3D 방 */
+#room{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:pan-y}
+.static #room,.static .hud{display:none}
+.top{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px clamp(16px,3vw,32px);z-index:5;pointer-events:none}
+.top>*{pointer-events:auto}
+.mark{font-weight:700;font-size:18px;text-decoration:none;letter-spacing:-.01em;text-shadow:0 1px 12px rgba(0,0,0,.6)}
+.top nav{display:flex;gap:4px}
+.top nav a{font-size:15px;color:#cfd1d6;text-decoration:none;padding:10px 10px;border-radius:6px;text-shadow:0 1px 10px rgba(0,0,0,.7)}
+.top nav a:hover{color:#fff;background:rgba(255,255,255,.06)}
+.hint{position:fixed;left:clamp(16px,3vw,32px);bottom:clamp(16px,3vh,28px);z-index:5;font-size:15px;color:#c9cbd1;max-width:420px;line-height:1.6;text-shadow:0 1px 12px rgba(0,0,0,.8);transition:opacity .5s}
+.hint b{color:#fff;font-weight:600}
+.reading .hint{opacity:0}
+#tip{position:fixed;left:0;top:0;z-index:6;pointer-events:none;background:rgba(14,15,20,.92);border:1px solid rgba(122,162,255,.35);border-radius:8px;padding:8px 12px;font-size:15px;max-width:320px;line-height:1.45}
+#tip b{display:block;color:var(--acc);font:500 13px "JetBrains Mono",monospace;margin-bottom:2px}
+.post{position:fixed;right:clamp(16px,3vw,32px);bottom:clamp(16px,3vh,28px);z-index:6;display:flex;gap:10px;align-items:center;opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .4s .3s,transform .4s .3s}
+.reading .post{opacity:1;transform:none;pointer-events:auto}
+.post .k{display:none}
+.post a,.post button{font:inherit;font-size:15px;font-weight:600;border-radius:999px;padding:11px 18px;min-height:44px;cursor:pointer;text-decoration:none;border:1px solid rgba(255,255,255,.22);background:rgba(14,15,20,.7);color:var(--ink)}
+.post a{background:var(--acc);color:#0b0e1c;border-color:transparent}
+.post .ic{width:44px;padding:0;font-size:22px;line-height:1}
+.swipe{display:none}
+@media (max-aspect-ratio:23/20){.swipe{display:inline}}
+#load{position:fixed;inset:0;display:none;place-items:center;z-index:9;background:var(--bg)}
+.loading #load{display:grid}
+#load div{width:min(260px,60vw)}
+#load p{margin:0 0 12px;color:var(--mute);font-size:15px}
+#load span{display:block;height:2px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden}
+#load i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+
+/* 기본 페이지 (그래픽이 약한 기기, #list) */
+.list{display:none}
+.static .list{display:block}
+.list main{max-width:680px;margin:0 auto;padding:clamp(48px,9vh,96px) 22px 64px}
+.list nav.n{display:flex;gap:20px;flex-wrap:wrap;font-size:15px;color:var(--mute);margin-bottom:clamp(40px,7vh,72px)}
+.list nav.n a{text-decoration:none;padding:8px 0}
+.list h1{font-size:34px;line-height:1.25;letter-spacing:-.025em;margin:0 0 18px;font-weight:700}
+.list .lede{margin:0}.list .lede+.lede{margin-top:12px;color:var(--mute)}
+.list h2{font-size:19px;font-weight:700;margin:64px 0 14px;display:inline-block;border-bottom:2px solid var(--ink);padding-bottom:2px}
+.list ol{list-style:none;margin:0;padding:0}
+.list li{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;gap:0 10px;padding:9px 0;align-items:baseline;border-top:1px solid #2a2c30}
+.list li:first-child{border-top:0}
+.list .num,.list time{color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.list ol a{text-decoration:none}.list ol a:hover{color:var(--acc)}
+.list footer{margin-top:72px;padding-top:18px;border-top:1px solid #2a2c30;font-size:14px;color:var(--mute);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media(max-width:600px){.hint{right:16px;font-size:14px}.post{left:16px;right:16px;justify-content:flex-end}.list li{grid-template-columns:2em minmax(0,1fr)}.list time{grid-column:2}}

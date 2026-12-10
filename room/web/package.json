@@ -1,0 +1,12 @@
+{
+  "name": "egowa-room",
+  "private": true,
+  "description": "첫 화면 3D 방 (Three.js). 빌드 결과는 themes/egowa-room/static/room/app.js",
+  "scripts": {
+    "build": "esbuild main.js --bundle --minify --format=iife --target=es2020 --outfile=../../themes/egowa-room/static/room/app.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

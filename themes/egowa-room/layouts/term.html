@@ -1,0 +1,8 @@
+{{ define "main" }}
+<header class="lh">
+  <p class="crumb"><a href="{{ "tags/" | relURL }}">주제</a></p>
+  <h1>{{ .Title }}</h1>
+  <p>{{ len .Pages }}편</p>
+</header>
+{{ partial "posts.html" (dict "pages" .Pages) }}
+{{ end }}

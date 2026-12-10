@@ -1,0 +1,11 @@
+{{ define "main" }}
+<header class="lh">
+  <h1>주제</h1>
+  <p>글에 붙은 주제예요. 숫자는 글 수입니다.</p>
+</header>
+<ul class="topics">
+{{- range .Data.Terms.ByCount }}
+  <li><a href="{{ .Page.RelPermalink }}">{{ .Page.Title }}<span>{{ .Count }}</span></a></li>
+{{- end }}
+</ul>
+{{ end }}

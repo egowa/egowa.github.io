@@ -1,7 +1,8 @@
 # -- 사이트 설정 --
-# 테마는 이 저장소 안의 themes/egowa-vn (비주얼노벨 풍 커스텀 테마)
-theme = "egowa-vn"
-title = "egowa log"
+# 테마는 이 저장소 안의 themes/egowa-room
+# 첫 화면은 Blender로 구운 3D 방, 글 페이지는 단정한 한 단
+theme = "egowa-room"
+title = "egowa"
 languageCode = "ko-KR"
 defaultContentLanguage = "ko"
 timeZone = "Asia/Seoul"
@@ -34,9 +35,12 @@ hasCJKLanguage = true
   term = ["HTML"]
 
 [params]
-  subtitle = "하늘 아래에서 적는 홈랩, 네트워크, NixOS 노트"
-  description = "홈 서버와 네트워크를 만지며 겪은 일을 적는 egowa의 블로그입니다."
+  description = "집에 작은 서버를 두고 네트워크와 리눅스를 만지면서 겪은 일을 적는 egowa의 블로그입니다."
   author = "egowa"
   github = "https://github.com/egowa"
-  # 안내 캐릭터 이름
-  guide = "미오"
+  # 첫 화면 기본 페이지(그래픽이 약한 기기, #list)의 인사와 소개
+  hello = "안녕하세요, egowa예요."
+  intro = [
+    "집에 작은 서버를 두고 네트워크와 리눅스를 만지면서 겪은 일을 적습니다.",
+    "요즘은 Proxmox 위에 서비스를 올리고, NixOS로 설정을 선언하고, Tailscale과 Headscale로 기기들을 묶어 쓰고 있어요.",
+  ]

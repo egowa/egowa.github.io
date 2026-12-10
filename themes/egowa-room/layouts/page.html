@@ -1,0 +1,29 @@
+{{ define "main" }}
+{{- if eq .Section "posts" }}
+{{- $all := (where site.RegularPages "Section" "posts").ByDate -}}
+{{- $n := 0 }}{{ $prev := false }}{{ $next := false -}}
+{{- range $i, $p := $all }}{{ if eq $p $ }}{{ $n = add $i 1 }}{{ if gt $i 0 }}{{ $prev = index $all (sub $i 1) }}{{ end }}{{ if lt (add $i 1) (len $all) }}{{ $next = index $all (add $i 1) }}{{ end }}{{ end }}{{ end -}}
+<article class="art">
+  <header class="ah">
+    <p class="meta"><span>No.{{ $n }}</span><time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "2006. 1. 2." }}</time><span>{{ .ReadingTime }}분</span></p>
+    <h1>{{ .Title }}</h1>
+    {{- with .Params.tags }}<p class="tags">{{ range . }}<a href="{{ (site.GetPage (printf "/tags/%s" (urlize .))).RelPermalink }}">{{ . }}</a>{{ end }}</p>{{ end }}
+  </header>
+  {{- if and (ne .Params.toc false) (gt (len (findRE `<a href` .TableOfContents)) 2) }}
+  <details class="toc"><summary>목차</summary>{{ .TableOfContents }}</details>
+  {{- end }}
+  <div class="prose">
+    {{ .Content }}
+  </div>
+  <nav class="pn" aria-label="이전 글과 다음 글">
+    {{- with $prev }}<a href="{{ .RelPermalink }}"><small>이전 글</small><span>{{ .Title }}</span></a>{{ else }}<span></span>{{ end }}
+    {{- with $next }}<a class="r" href="{{ .RelPermalink }}"><small>다음 글</small><span>{{ .Title }}</span></a>{{ end }}
+  </nav>
+</article>
+{{- else }}
+<article class="art">
+  <header class="ah"><h1>{{ .Title }}</h1></header>
+  <div class="prose">{{ .Content }}</div>
+</article>
+{{- end }}
+{{ end }}

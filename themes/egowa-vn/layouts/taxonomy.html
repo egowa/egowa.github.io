@@ -1,9 +1,0 @@
-{{ define "view" }}list{{ end }}
-{{ define "main" }}
-<div class="page">
-  <section class="sheet" aria-labelledby="lt">
-    <div class="sheet-h"><div><h1 id="lt">태그</h1><p>주제별로 기록을 모아 볼 수 있어요.</p></div></div>
-    {{ partial "chips.html" (dict "cur" "-") }}
-  </section>
-</div>
-{{ end }}
