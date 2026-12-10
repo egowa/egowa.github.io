@@ -1,0 +1,9 @@
+{{- /* 글 목록: 최신 글이 위. 번호는 첫 글이 1 */ -}}
+{{- $all := (where site.RegularPages "Section" "posts").ByDate -}}
+{{- $nums := dict -}}
+{{- range $i, $p := $all }}{{ $nums = merge $nums (dict $p.RelPermalink (add $i 1)) }}{{ end -}}
+<ol class="posts">
+{{- range .pages.ByDate.Reverse }}
+  <li><span class="num">{{ index $nums .RelPermalink }}</span><a href="{{ .RelPermalink }}">{{ .Title }}</a><time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "2006. 1. 2." }}</time></li>
+{{- end }}
+</ol>

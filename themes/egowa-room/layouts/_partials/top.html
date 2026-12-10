@@ -1,0 +1,9 @@
+<header class="top">
+  <a class="mark" href="{{ "" | relURL }}">egowa</a>
+  <nav aria-label="사이트">
+    <a href="{{ "posts/" | relURL }}"{{ if eq .Section "posts" }} aria-current="page"{{ end }}>글</a>
+    <a href="{{ "tags/" | relURL }}"{{ if eq .Type "tags" }} aria-current="page"{{ end }}>주제</a>
+    <a href="{{ "about/" | relURL }}"{{ if eq .Section "about" }} aria-current="page"{{ end }}>소개</a>
+    <a href="{{ "index.xml" | relURL }}">RSS</a>
+  </nav>
+</header>

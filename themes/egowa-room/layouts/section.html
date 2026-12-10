@@ -1,0 +1,7 @@
+{{ define "main" }}
+<header class="lh">
+  <h1>{{ if eq .Section "posts" }}글{{ else }}{{ .Title }}{{ end }}</h1>
+  <p>{{ len .RegularPages }}편. 최신 글이 위에 있어요. <a href="{{ "tags/" | relURL }}">주제별로 보기</a></p>
+</header>
+{{ partial "posts.html" (dict "pages" .RegularPages) }}
+{{ end }}

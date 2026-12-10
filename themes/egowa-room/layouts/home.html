@@ -1,0 +1,48 @@
+{{- $posts := (where site.RegularPages "Section" "posts").ByDate.Reverse -}}
+{{- $n := len $posts -}}
+{{- $data := slice -}}
+{{- range $posts }}{{ $data = $data | append (dict "s" .File.ContentBaseName "u" .RelPermalink "t" .Title "d" (.Date.Format "2006.01.02") "g" (.Params.tags | default slice) "x" (partial "excerpt.html" (dict "page" . "len" 300)) "m" .ReadingTime) }}{{ end -}}
+<!DOCTYPE html>
+<html lang="ko" data-assets="{{ "room/" | relURL }}">
+<head>
+{{ partial "head.html" . }}
+<meta name="claude:search" content="비 오는 밤 원룸 창가의 홈랩 책상을 3D로 보여 주는 개인 블로그 첫 화면입니다. 오른쪽 랙의 패치 패널 포트 하나가 글 하나라서, 포트를 누르면 카메라가 모니터로 다가가 그 글을 띄웁니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
+<link rel="preload" href="{{ "room/scene.json" | relURL }}" as="fetch" crossorigin>
+{{- $css := resources.Get "css/room.css" | minify | fingerprint }}
+<link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
+<script>if(location.hash==='#list')document.documentElement.classList.add('static')</script>
+</head>
+<body>
+<canvas id="room" aria-label="비 오는 밤, 창가 책상과 홈랩 랙이 있는 방. 랙의 패치 패널 포트 하나가 글 하나예요."></canvas>
+<div class="hud">
+  <header class="top">
+    <a class="mark" href="{{ "" | relURL }}">egowa</a>
+    <nav aria-label="사이트"><a href="#list" id="to-list">글 목록</a><a href="{{ "about/" | relURL }}">소개</a><a href="{{ "index.xml" | relURL }}">RSS</a><a href="{{ site.Params.github }}">GitHub</a></nav>
+  </header>
+  <p class="hint">오른쪽 랙의 <b>패치 패널 포트 하나가 글 하나</b>예요. 포트를 눌러 보세요.<span class="swipe"> 옆으로 밀면 방을 둘러볼 수 있어요.</span></p>
+  <div id="tip" hidden><b></b><span></span></div>
+  <div class="post" aria-live="polite"><span class="k" id="post-k"></span><span class="sr" id="post-t"></span><button type="button" class="ic" id="post-prev" aria-label="왼쪽 포트의 글">‹</button><button type="button" class="ic" id="post-next" aria-label="오른쪽 포트의 글">›</button><button type="button" id="post-back">돌아가기</button><a id="post-a" href="#">글 읽기</a></div>
+  <nav class="sr" id="index" aria-label="모든 글 (포트 순서)">{{ range $i, $p := $posts }}<a href="{{ .RelPermalink }}" data-i="{{ $i }}">No.{{ sub $n $i }} {{ .Title }}</a>{{ end }}</nav>
+</div>
+<div id="load" role="status"><div><p>방 불을 켜는 중</p><span><i></i></span></div></div>
+
+<div class="list">
+  <main>
+    <nav class="n" aria-label="사이트"><a href="{{ "" | relURL }}" id="to-room">방으로 가기</a><a href="{{ "posts/" | relURL }}">글</a><a href="{{ "tags/" | relURL }}">주제</a><a href="{{ "about/" | relURL }}">소개</a><a href="{{ "index.xml" | relURL }}">RSS</a><a href="{{ site.Params.github }}">GitHub</a></nav>
+    <h1>{{ site.Params.hello }}</h1>
+    {{- range site.Params.intro }}
+    <p class="lede">{{ . }}</p>
+    {{- end }}
+    <h2 id="posts">글</h2>
+    {{ partial "posts.html" (dict "pages" $posts) }}
+    <footer><span>© {{ now.Year }} {{ site.Params.author }}</span><span>Hugo로 만들어 GitHub Pages에 올립니다</span></footer>
+  </main>
+</div>
+<script type="application/json" id="posts-data">{{ $data | jsonify | safeJS }}</script>
+<script>
+document.getElementById('to-list').addEventListener('click', e => { e.preventDefault(); document.documentElement.classList.add('static'); history.replaceState(null, '', '#list'); scrollTo(0, 0); });
+document.getElementById('to-room').addEventListener('click', e => { if (location.hash === '#list') { e.preventDefault(); history.replaceState(null, '', location.pathname); location.reload(); } });
+</script>
+<script src="{{ "room/app.js" | relURL }}" defer></script>
+</body>
+</html>

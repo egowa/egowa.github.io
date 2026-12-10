@@ -1,0 +1,5 @@
+{{- $lang := .Type | default "text" -}}
+{{- $label := .Attributes.title | default .Type | default "" -}}
+<div class="code">{{ if $label }}<div class="code-h"><span>{{ $label }}</span><button type="button" data-copy>복사</button></div>{{ else }}<button type="button" class="code-c" data-copy>복사</button>{{ end }}
+{{- transform.Highlight .Inner $lang .Options -}}
+</div>

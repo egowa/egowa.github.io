@@ -1,0 +1,4 @@
+name = "egowa-room"
+license = "MIT"
+description = "비 오는 밤 원룸 창가의 홈랩 책상을 3D로 보여 주는 첫 화면과, 단정한 한 단 글 페이지"
+min_version = "0.146.0"

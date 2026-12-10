@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+{{ partial "head.html" . }}
+{{- $css := resources.Get "css/site.css" | minify | fingerprint }}
+<link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
+</head>
+<body>
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<div class="wrap">
+{{ partial "top.html" . }}
+<main id="main">
+{{ block "main" . }}{{ end }}
+</main>
+<footer class="foot">
+  <span>© {{ now.Year }} {{ site.Params.author }}</span>
+  <span><a href="{{ "" | relURL }}">방으로</a> · <a href="{{ "index.xml" | relURL }}">RSS</a> · <a href="{{ site.Params.github }}">GitHub</a></span>
+</footer>
+</div>
+{{- $js := resources.Get "js/site.js" | minify | fingerprint }}
+<script src="{{ $js.RelPermalink }}" integrity="{{ $js.Data.Integrity }}" defer></script>
+</body>
+</html>

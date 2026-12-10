@@ -30,7 +30,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # 1. 소스 코드 체크아웃 (테마는 저장소 안 themes/egowa-vn 에 있음)
+      # 1. 소스 코드 체크아웃 (테마는 저장소 안 themes/egowa-room 에 있음)
       - name: Checkout
         uses: actions/checkout@v4
 
