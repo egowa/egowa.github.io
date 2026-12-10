@@ -1,0 +1,18 @@
+{{ define "view" }}about{{ end }}
+{{ define "main" }}
+{{- $smile := resources.Get "img/mio/smile.webp" -}}
+<div class="page">
+  <section class="sheet">
+    <div class="prof">
+      <div class="pcard"><img src="{{ $smile.RelPermalink }}" alt="웃고 있는 {{ site.Params.guide }}" width="{{ $smile.Width }}" height="{{ $smile.Height }}"></div>
+      <div>
+        <div class="sheet-h" style="margin-bottom:0"><div><h1>{{ .Title }}</h1>{{ with .Params.subtitle }}<p>{{ . }}</p>{{ end }}</div></div>
+        {{- with .Params.profile }}
+        <dl class="spec">{{ range . }}<dt>{{ .k }}</dt><dd>{{ .v }}</dd>{{ end }}</dl>
+        {{- end }}
+        <div class="prose">{{ .Content }}</div>
+      </div>
+    </div>
+  </section>
+</div>
+{{ end }}

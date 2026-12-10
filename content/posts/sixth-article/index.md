@@ -2,6 +2,7 @@
 title = 'Tailscale 클라이언트 Headscale 서버에 연결하기'
 date = 2025-08-14T04:59:45+09:00
 draft = false
+tags = ['Tailscale', '홈랩']
 +++
 
 ![썸네일 사진](featured.png)

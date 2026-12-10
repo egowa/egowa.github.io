@@ -2,6 +2,7 @@
 title = 'Hyprland 환경에서 와콤 판 타블렛 연결하기'
 date = 2025-08-15T23:53:10+09:00
 draft = false
+tags = ['Linux']
 +++
 
 ![와콤 판 타블렛으로 hyprland 환경에서 작성한 손글씨](featured.png)

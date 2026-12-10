@@ -30,17 +30,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # 1. 소스 코드 체크아웃 (submodule 포함)
+      # 1. 소스 코드 체크아웃 (테마는 저장소 안 themes/egowa-vn 에 있음)
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: recursive  # 테마 submodule도 함께 가져오기
 
       # 2. Hugo 설치
       - name: Setup Hugo
         uses: peaceiris/actions-hugo@v3
         with:
-          hugo-version: 'latest'
+          hugo-version: '0.152.2'  # 테마를 확인한 버전으로 고정 (올릴 때는 로컬에서 먼저 빌드해 보기)
           extended: true  # Hugo Extended 버전 사용
 
       # 3. GitHub Pages 설정

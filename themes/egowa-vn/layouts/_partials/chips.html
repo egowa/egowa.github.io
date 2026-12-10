@@ -1,0 +1,8 @@
+{{- /* 태그 칩. filter=true 이면 글 목록 안에서 바로 거르고(JS), JS 가 없으면 태그 페이지로 간다 */ -}}
+{{- $cur := .cur | default "" -}}
+<div class="chips" id="chips" role="group" aria-label="태그">
+  <a class="chip" href="{{ "/posts/" | relURL }}"{{ if .filter }} data-tag=""{{ end }}{{ if and (not .filter) (eq $cur "") }} aria-current="page"{{ end }}>전체</a>
+  {{- range site.Taxonomies.tags.ByCount }}
+  <a class="chip" href="{{ .Page.RelPermalink }}"{{ if $.filter }} data-tag="{{ .Page.Title }}"{{ end }}{{ if eq $cur .Page.Title }} aria-current="page"{{ end }}>#{{ .Page.Title }} <small>{{ .Count }}</small></a>
+  {{- end }}
+</div>

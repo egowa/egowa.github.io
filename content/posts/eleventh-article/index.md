@@ -2,6 +2,7 @@
 title = 'NixOS에서 home manager 사용하기'
 date = 2025-08-20T22:02:57+09:00
 draft = false
+tags = ['NixOS']
 +++
 
 ![home manager github 그림](featured.png)

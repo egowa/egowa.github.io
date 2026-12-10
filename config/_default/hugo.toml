@@ -1,69 +1,42 @@
-# -- Site Configuration --
-# Refer to the theme docs for more details about each of these parameters.
-# https://blowfish.page/docs/getting-started/
-
-theme = "blowfish" # UNCOMMENT THIS LINE
-# baseURL = "https://your_domain.com/"
-defaultContentLanguage = "en"
-
-# pluralizeListTitles = "true" # hugo function useful for non-english languages, find out more in  https://gohugo.io/getting-started/configuration/#pluralizelisttitles
+# -- 사이트 설정 --
+# 테마는 이 저장소 안의 themes/egowa-vn (비주얼노벨 풍 커스텀 테마)
+theme = "egowa-vn"
+title = "egowa log"
+languageCode = "ko-KR"
+defaultContentLanguage = "ko"
+timeZone = "Asia/Seoul"
 
 enableRobotsTXT = true
-summaryLength = 0
-
+summaryLength = 70
 buildDrafts = false
 buildFuture = false
-
 enableEmoji = true
-
-# googleAnalytics = "G-XXXXXXXXX"
+# 태그 이름을 쓴 그대로 보여 준다 (git 이 Git 으로 바뀌지 않게)
+capitalizeListTitles = false
+# 한글은 띄어쓰기 단위로 세면 글자 수가 적게 나오므로 CJK 기준으로 센다
+hasCJKLanguage = true
 
 [pagination]
   pagerSize = 100
 
-[imaging]
-  anchor = 'Center'
-
 [taxonomies]
   tag = "tags"
-  category = "categories"
-  author = "authors"
-  series = "series"
 
 [sitemap]
-  changefreq = 'daily'
-  filename = 'sitemap.xml'
+  changefreq = "weekly"
+  filename = "sitemap.xml"
   priority = 0.5
 
 [outputs]
-  home = ["HTML", "RSS", "JSON"]
+  home = ["HTML", "RSS"]
+  section = ["HTML", "RSS"]
+  taxonomy = ["HTML"]
+  term = ["HTML"]
 
-[related]
-  threshold = 0
-  toLower = false
-
-    [[related.indices]]
-        name = "tags"
-        weight = 100
-
-    [[related.indices]]
-        name = "categories"
-        weight = 100
-
-    [[related.indices]]
-        name = "series"
-        weight = 50
-
-    [[related.indices]]
-        name = "authors"
-        weight = 20
-
-    [[related.indices]]
-        name = "date"
-        weight = 10
-
-    [[related.indices]]
-      applyFilter = false
-      name = 'fragmentrefs'
-      type = 'fragments'
-      weight = 10
+[params]
+  subtitle = "하늘 아래에서 적는 홈랩, 네트워크, NixOS 노트"
+  description = "홈 서버와 네트워크를 만지며 겪은 일을 적는 egowa의 블로그입니다."
+  author = "egowa"
+  github = "https://github.com/egowa"
+  # 안내 캐릭터 이름
+  guide = "미오"

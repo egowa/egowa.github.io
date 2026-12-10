@@ -1,0 +1,8 @@
+{{- /* 글 속 미오 메모.
+  사용법: {{< mio >}}메모 내용{{< /mio >}}
+          {{< mio warn >}}경고 내용{{< /mio >}}   (종류: memo, warn, tip)
+          {{< mio warn "제목 바꾸기" >}}...{{< /mio >}} */ -}}
+{{- $kind := .Get 0 | default "memo" -}}
+{{- $titles := dict "memo" "미오의 메모" "warn" "미오의 경고" "tip" "미오의 팁" -}}
+{{- $title := .Get 1 | default (index $titles $kind) | default "미오의 메모" -}}
+<div class="memo {{ $kind }}">{{ partial "face.html" . }}<div class="mt"><b>{{ $title }}</b>{{ .Inner | .Page.RenderString (dict "display" "block") }}</div></div>

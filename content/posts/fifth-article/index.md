@@ -1,7 +1,8 @@
 +++
 title = 'Understanding Ubuntu PPA'
 date = 2025-08-13T20:35:50+09:00
-draft = false 
+draft = false
+tags = ['Linux']
 +++
 
 ## PPA에 대한 이해

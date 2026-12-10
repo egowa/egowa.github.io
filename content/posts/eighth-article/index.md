@@ -2,6 +2,7 @@
 title = 'GPG 키의 목적에 대한 이해'
 draft = false 
 date = 2025-08-16T21:32:41+09:00
+tags = ['보안']
 +++
 
 ![GPG key를 추상적으로 나타내는 키 아이콘](featured.png)

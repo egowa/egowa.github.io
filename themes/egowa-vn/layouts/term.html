@@ -1,0 +1,20 @@
+{{ define "view" }}list{{ end }}
+{{ define "main" }}
+{{- $posts := .Pages.ByDate.Reverse -}}
+{{- $all := (where site.RegularPages "Section" "posts").ByDate.Reverse -}}
+<div class="page">
+  <section class="sheet" aria-labelledby="lt">
+    <div class="sheet-h">
+      <div><h1 id="lt">#{{ .Title }}</h1><p>이 태그가 붙은 기록 {{ len $posts }}개.</p></div>
+    </div>
+    {{ partial "chips.html" (dict "cur" .Title) }}
+    <div class="slots">
+      {{- range $i, $p := $posts }}
+        {{- $no := 0 }}{{ range $j, $q := $all }}{{ if eq $q $p }}{{ $no = sub (len $all) $j }}{{ end }}{{ end }}
+        {{- partial "slot.html" (dict "page" $p "no" $no "i" $i) }}
+      {{- end }}
+    </div>
+    <div class="aside-mio">{{ partial "face.html" . }}<p>#{{ .Title }} 기록만 모았어요. 다른 태그도 눌러 보세요.</p></div>
+  </section>
+</div>
+{{ end }}

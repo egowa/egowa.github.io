@@ -1,0 +1,12 @@
+{{- /* 글 요약: description 이 있으면 그것을, 없으면 제목·그림·코드를 뺀 본문 앞부분 */ -}}
+{{- $p := .page -}}
+{{- $out := "" -}}
+{{- with $p.Description -}}{{ $out = . }}{{- else -}}
+{{- $c := $p.Content -}}
+{{- $c = replaceRE `(?s)<h[1-6][^>]*>.*?</h[1-6]>` "" $c -}}
+{{- $c = replaceRE `(?s)<pre[^>]*>.*?</pre>` "" $c -}}
+{{- $c = replaceRE `(?s)<div class="ch">.*?</div>` "" $c -}}
+{{- $c = replaceRE `(?s)<figcaption[^>]*>.*?</figcaption>` "" $c -}}
+{{- $out = $c | plainify | htmlUnescape | replaceRE `\s+` " " | strings.TrimSpace | truncate .len -}}
+{{- end -}}
+{{- return $out -}}

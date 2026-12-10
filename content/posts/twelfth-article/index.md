@@ -1,7 +1,8 @@
 +++
 title = 'git 이해하기 (1) (간단한 명령어, 커밋, 브랜치, HEAD)'
 date = 2025-08-21T22:55:34+09:00
-draft = false 
+draft = false
+tags = ['git']
 +++
 
 ![git svg 이미지](featured.png)

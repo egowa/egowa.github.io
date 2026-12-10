@@ -1,7 +1,8 @@
 +++
 title = 'git 이해하기 (2) (여러 브랜치, 복잡한 상황)'
 date = 2025-08-27T23:50:25+09:00
-draft = false 
+draft = false
+tags = ['git']
 +++
 
 ![git에서 여러 브랜치를 사용하는 경우의 다이어그램](featured.png)
