@@ -33,12 +33,26 @@ function goRoom() {
   if (!webglOK()) return false;
   root.classList.remove('static');
   if (room) { room.resume(); return true; }
-  if (!booting) booting = boot().then(r => { room = r; }).catch(e => { console.error(e); goStatic('error'); });
+  if (!booting) booting = boot().then(r => { room = r; }).catch(e => { console.error(e); booting = null; goStatic('error'); noRoom('방을 불러오지 못했어요. 잠시 뒤 다시 눌러 보세요.'); });
   return true;
 }
 // 첫 화면 ↔ 기본 페이지(#list)는 새로 고치지 않고 오간다. 목록에 있는 동안 3D는 완전히 멈춘다.
-$('#to-list').addEventListener('click', e => { e.preventDefault(); goStatic(); history.replaceState(null, '', '#list'); scrollTo(0, 0); });
-$('#to-room').addEventListener('click', e => { if (location.hash !== '#list') return; e.preventDefault(); history.replaceState(null, '', location.pathname + location.search); if (!goRoom()) goStatic(); });
+// 주소만 바꾸는 일이라 막힌 환경(일부 미리보기 창 등)에서 실패해도 넘어간다
+const setHash = h => { try { history.replaceState(null, '', h || location.pathname + location.search); } catch (e) {} };
+// 방을 열 수 없을 때는 조용히 같은 목록을 다시 띄우지 말고 이유를 말한다
+function noRoom(msg) {
+  let n = $('#no-room');
+  if (!n) { n = document.createElement('p'); n.id = 'no-room'; n.setAttribute('role', 'status'); $('#to-room').closest('nav').after(n); }
+  n.textContent = msg;
+}
+$('#to-list').addEventListener('click', e => { e.preventDefault(); goStatic(); setHash('#list'); scrollTo(0, 0); });
+$('#to-room').addEventListener('click', e => {
+  // 첫 화면의 목록 모드에서는 새로 고치지 않고 방으로 돌아간다 (주소의 #list 여부와 상관없이)
+  if (!root.classList.contains('static')) return;
+  e.preventDefault();
+  if (!webglOK()) { noRoom('이 브라우저(또는 미리보기 창)에서는 3D 그래픽(WebGL)을 쓸 수 없어서 방을 열 수 없어요. 글은 아래 목록에서 볼 수 있어요.'); return; }
+  setHash(''); goRoom();
+});
 addEventListener('hashchange', () => { if (location.hash === '#list') goStatic(); else goRoom(); });
 if (!webglOK() || location.hash === '#list') goStatic(!webglOK() ? 'no webgl2' : '#list');
 else goRoom();
