@@ -15,7 +15,8 @@ a{color:inherit}
 
 /* 3D 방 */
 #room{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none;-webkit-tap-highlight-color:transparent}
-.static #room,.static .hud{display:none}
+#screen-hd{position:fixed;left:0;top:0;transform-origin:0 0;pointer-events:none;opacity:0;will-change:transform,opacity}
+.static #room,.static #screen-hd,.static .hud{display:none}
 .top{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px clamp(16px,3vw,32px);z-index:5;pointer-events:none}
 .top>*{pointer-events:auto}
 .mark{font-weight:700;font-size:18px;text-decoration:none;letter-spacing:-.01em;text-shadow:0 1px 12px rgba(0,0,0,.6)}
