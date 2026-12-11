@@ -38,5 +38,7 @@ def bounds(*prefixes):
     return [lo, hi]
 meta['hotspots'] = {'bookcase': bounds('f_case', 'f_cbook', 'f_cflat', 'f_camera', 'f_speaker'), 'cork': bounds('f_cork', 'f_note', 'f_pin'),
                     'door': bounds('f_door')}
+# 줌한 모니터 화면을 가리는 물체(포스트잇): 화면 위에 겹치는 선명한 글 목록 캔버스에서 이 부분은 비워 둔다
+meta['screen_occluders'] = [bounds('sticky')]
 json.dump(meta, open(out, 'w'), indent=1)
 print(json.dumps(meta['camera']), meta['ports'][0], meta['mon_main_screen'][0])

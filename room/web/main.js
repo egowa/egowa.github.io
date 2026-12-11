@@ -3,7 +3,9 @@
 // 성능 원칙
 //  - 장면은 한 번만 그린다. 빗방울 유리가 비칠 바깥(도시+창 둘레)만 반 해상도로 따로 그리고, 유리가 화면에 없으면 건너뛴다.
 //  - 후처리는 직접 짠 짧은 체인(장면 → 1/4 번짐 두 단 → 합성 한 번). EffectComposer·UnrealBloom을 쓰지 않는다.
-//  - 해상도는 프레임 시간을 보고 스스로 내리고 올린다. 가만히 있으면 30fps로 쉰다. 글 목록(#list)이나 숨은 탭에서는 멈춘다.
+//  - 해상도는 화면 그대로(최대 2배)에서 시작해, 정말 느릴 때만 한 단계씩 내린다(CSS 1픽셀 아래로는 안 내린다). 가만히 있으면 30fps로 쉰다.
+//    글 목록(#list)이나 숨은 탭에서는 멈춘다.
+//  - 모니터를 줌하면 글 목록은 3D 텍스처 대신 화면 위에 딱 맞춰 얹은 2D 캔버스에 기기 픽셀 그대로 그린다(늘 또렷하게).
 //  - 방 형태는 meshopt로 압축하고, 그리기 호출은 프레임당 20회 안쪽.
 import {
   WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Vector2, Vector3, Box3, Ray, Frustum, Matrix4,
@@ -31,12 +33,26 @@ function goRoom() {
   if (!webglOK()) return false;
   root.classList.remove('static');
   if (room) { room.resume(); return true; }
-  if (!booting) booting = boot().then(r => { room = r; }).catch(e => { console.error(e); goStatic('error'); });
+  if (!booting) booting = boot().then(r => { room = r; }).catch(e => { console.error(e); booting = null; goStatic('error'); noRoom('방을 불러오지 못했어요. 잠시 뒤 다시 눌러 보세요.'); });
   return true;
 }
 // 첫 화면 ↔ 기본 페이지(#list)는 새로 고치지 않고 오간다. 목록에 있는 동안 3D는 완전히 멈춘다.
-$('#to-list').addEventListener('click', e => { e.preventDefault(); goStatic(); history.replaceState(null, '', '#list'); scrollTo(0, 0); });
-$('#to-room').addEventListener('click', e => { if (location.hash !== '#list') return; e.preventDefault(); history.replaceState(null, '', location.pathname + location.search); if (!goRoom()) goStatic(); });
+// 주소만 바꾸는 일이라 막힌 환경(일부 미리보기 창 등)에서 실패해도 넘어간다
+const setHash = h => { try { history.replaceState(null, '', h || location.pathname + location.search); } catch (e) {} };
+// 방을 열 수 없을 때는 조용히 같은 목록을 다시 띄우지 말고 이유를 말한다
+function noRoom(msg) {
+  let n = $('#no-room');
+  if (!n) { n = document.createElement('p'); n.id = 'no-room'; n.setAttribute('role', 'status'); $('#to-room').closest('nav').after(n); }
+  n.textContent = msg;
+}
+$('#to-list').addEventListener('click', e => { e.preventDefault(); goStatic(); setHash('#list'); scrollTo(0, 0); });
+$('#to-room').addEventListener('click', e => {
+  // 첫 화면의 목록 모드에서는 새로 고치지 않고 방으로 돌아간다 (주소의 #list 여부와 상관없이)
+  if (!root.classList.contains('static')) return;
+  e.preventDefault();
+  if (!webglOK()) { noRoom('이 브라우저(또는 미리보기 창)에서는 3D 그래픽(WebGL)을 쓸 수 없어서 방을 열 수 없어요. 글은 아래 목록에서 볼 수 있어요.'); return; }
+  setHash(''); goRoom();
+});
 addEventListener('hashchange', () => { if (location.hash === '#list') goStatic(); else goRoom(); });
 if (!webglOK() || location.hash === '#list') goStatic(!webglOK() ? 'no webgl2' : '#list');
 else goRoom();
@@ -46,7 +62,7 @@ async function boot() {
   const bar = $('#load i');
   const meta = await (await fetch(ASSETS + 'scene.json')).json();
   const V = a => new Vector3(...a);
-  let raf = 0, running = false, last = performance.now(), ledT = 0, skip = false, minuteT = 0;
+  let raf = 0, running = false, last = performance.now(), ledT = 0, skip = false, minuteT = 0, hitchUntil = 0, texDirty = false;
 
   /* ───────── 렌더러, 장면 ───────── */
   const canvas = $('#room');
@@ -110,6 +126,11 @@ async function boot() {
     const n = new Vector3().subVectors(V(c[1]), V(c[0])).cross(new Vector3().subVectors(V(c[3]), V(c[0]))).normalize();
     m.position.addScaledVector(n, .0006); m.updateMatrix();
   }
+  // 줌했을 때 화면 위에 얹는 또렷한 캔버스: 화면 네 귀퉁이(왼위, 오른위, 오른아래, 왼아래)와 화면을 가리는 물체(포스트잇)
+  const scrWorld = [3, 2, 1, 0].map(i => V(meta.mon_main_screen[i]).applyMatrix4(mainMesh.matrix));
+  const occluders = (meta.screen_occluders || []).map(([a, b]) => [0, 1, 2, 3, 4, 5, 6, 7].map(i => new Vector3(i & 1 ? b[0] : a[0], i & 2 ? b[1] : a[1], i & 4 ? b[2] : a[2])));
+  const hd = { cv: $('#screen-hd'), on: false, prev: null, w: 0, h: 0, inv: null, d: null };
+  if (!hd.cv) { hd.cv = document.createElement('canvas'); hd.cv.id = 'screen-hd'; hd.cv.setAttribute('aria-hidden', 'true'); canvas.after(hd.cv); }
 
   /* ───────── 빗방울 유리: 바깥만 반 해상도로 그려 둔 그림을 굴절해 비춘다 ───────── */
   const rtOut = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: true });
@@ -221,9 +242,20 @@ async function boot() {
   function visibleRows() { return ui.layout === 'wide' ? 12 : 6; }
   function keepInView() { const v = visibleRows(); if (ui.cursor < ui.top) ui.top = ui.cursor; if (ui.cursor >= ui.top + v) ui.top = ui.cursor - v + 1; ui.top = clamp(ui.top, 0, Math.max(0, N - v)); }
 
+  // 줌해서 또렷한 캔버스가 떠 있으면 그쪽만 그리고, 3D 텍스처(큰 업로드)는 줌에서 나올 때 한 번만 다시 그린다
   function drawMain() {
-    const L = LAYOUT[ui.layout], { W, H } = L, x = mainCv.getContext('2d');
-    x.setTransform(mainCv.width / W, 0, 0, mainCv.height / H, 0, 0);
+    if (hd.on) { paintHD(hd.d); texDirty = true; }
+    else paintTex();
+  }
+  function paintTex() { paint(mainCv); mainTex.needsUpdate = true; texDirty = false; hitchUntil = performance.now() + 300; }
+  // mt: 화면 좌표(W×H) → 캔버스 픽셀 아핀 변환. 없으면 캔버스 전체에 맞춘다
+  function paint(cv, mt) {
+    const L = LAYOUT[ui.layout], { W, H } = L, x = cv.getContext('2d');
+    x.globalCompositeOperation = 'source-over';
+    if (mt) { x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cv.width, cv.height); x.setTransform(...mt); }
+    else x.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+    // 작은 좌표계를 크게 늘려 그리므로 글자 간격을 작은 크기 기준 정수 픽셀로 맞추지 않게 한다 (Chrome)
+    if ('textRendering' in x) x.textRendering = 'geometricPrecision';
     const k = W / 1600;   // 좁은 화면은 같은 구성을 반으로 줄인 좌표계에서 글자만 키운다
     const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#141826'); g.addColorStop(1, '#22233a'); x.fillStyle = g; x.fillRect(0, 0, W, H);
     // 상단 바
@@ -247,7 +279,6 @@ async function boot() {
     ui.rows = []; ui.btn = null;
     if (ui.layout === 'wide') drawWide(x, bx, cy0, bw, by + bh - cy0); else drawCompact(x, bx, cy0, bw, by + bh - cy0);
     x.textBaseline = 'alphabetic';
-    mainTex.needsUpdate = true;
   }
   function drawWide(x, bx, y0, bw, h) {
     const lx = bx + 56, lw = 780, rowH = 50, v = visibleRows();
@@ -374,9 +405,12 @@ async function boot() {
   function setGoalMonitor() { goal.pos.copy(monitorView.pos); goal.yaw = monitorView.yaw; goal.pitch = monitorView.pitch; goal.fov = monitorView.fov; }
 
   /* ───────── 해상도: 프레임 시간을 보고 스스로 조절 ───────── */
-  const DPR = Math.min(devicePixelRatio || 1, 2);
-  const LEVELS = [.5, .6, .75, .9, 1, 1.25, 1.5, 1.75, 2].filter(l => l <= DPR + .01);
-  let level = LEVELS.reduce((b, l, i) => l <= Math.min(DPR, isMobile ? 1.5 : 1.5) ? i : b, 0), ceiling = LEVELS.length - 1;
+  // 기기 화면 그대로(최대 2배)에서 시작한다. 정말 느릴 때만 내리되 CSS 1픽셀(1배) 아래로는 내리지 않는다 — 흐릿해지면 쓸 수가 없다.
+  const DPR = Math.min(devicePixelRatio || 1, 2), FLOOR = Math.min(1, DPR);
+  let LEVELS = [1, 1.25, 1.5, 1.75, 2].filter(l => l >= FLOOR - .01 && l <= DPR + .01);
+  if (!LEVELS.length || LEVELS[LEVELS.length - 1] < DPR - .01) LEVELS.push(DPR);
+  const TOP = LEVELS.length - 1;
+  let level = TOP, ceiling = TOP;
   let pr = LEVELS[level];
   // ?pr=1 처럼 주면 해상도를 고정한다 (성능 비교용)
   const fixedPr = +new URLSearchParams(location.search).get('pr') || 0;
@@ -386,14 +420,16 @@ async function boot() {
     renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
     const W = Math.max(1, Math.round(w * pr)), H = Math.max(1, Math.round(h * pr));
     rtScene.setSize(W, H);
-    rtOut.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1));
+    rtOut.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1));   // 유리에 비칠 바깥은 반 해상도 (유리 셰이더가 어차피 번지게 한다)
     const qw = Math.max(1, W >> 2), qh = Math.max(1, H >> 2), ew = Math.max(1, W >> 3), eh = Math.max(1, H >> 3);
     rtA.setSize(qw, qh); rtB.setSize(qw, qh); rtC.setSize(ew, eh); rtD.setSize(ew, eh);
     glassMat.uniforms.res.value.set(W, H);
     finalMat.uniforms.aspect.value = w / h;
-    // 화면 글씨: 줌했을 때 화면에 보일 크기에 맞춰 캔버스 해상도를 정한다 (최대 2560)
-    const want = clamp(Math.round(innerWidth * pr * 1.05 / 128) * 128, 1280, 2560);
-    if (Math.abs(want - mainCv.width) > 200) { mainCv.width = want; mainCv.height = Math.round(want * 9 / 16); drawMain(); }
+    // 모니터 텍스처 해상도는 창 크기와 기기 배율로만 정한다 (3D 해상도가 바뀔 때마다 바꾸지 않는다).
+    // 크기가 바뀌면 GPU 쪽 텍스처를 새로 만들어야 한다 — 안 그러면 예전 크기 그림이 겹쳐 남는다.
+    const want = clamp(Math.round(innerWidth * DPR * .9 / 256) * 256, 1280, 2560);
+    if (want !== mainCv.width) { mainCv.width = want; mainCv.height = Math.round(want * 9 / 16); mainTex.dispose(); paintTex(); }
+    hitchUntil = performance.now() + 500;
   }
   function resize() {
     camera.aspect = innerWidth / innerHeight; portrait = camera.aspect < 1.15;
@@ -408,9 +444,12 @@ async function boot() {
   let aimed = false;
   addEventListener('resize', resize);
   // 프레임 시간 기록: 수직동기 간격(가장 짧은 간격)보다 많이 길면 해상도를 한 단계 내리고, 오래 여유 있으면 한 단계 올린다
-  const perf = { samples: [], vsync: 1000 / 60, lastChange: 0 };
+  const perf = { samples: [], vsync: 1000 / 60, lastChange: 0, ceilT: 0 };
   function adapt(now, dtMs) {
-    if (dtMs > 200 || fixedPr) return;   // 탭 전환 등
+    if (dtMs > 1000 || fixedPr) return;   // 탭 전환 등
+    // 텍스처 업로드·창 크기 변경 직후의 한두 프레임은 세지 않는다 (그걸로 해상도를 내리면 안 된다)
+    if (now < hitchUntil) { perf.samples.length = 0; perf.acc = 0; return; }
+    if (ceiling < TOP && now > perf.ceilT) ceiling = TOP;   // 내려간 상한은 20초 뒤 풀어 다시 올라갈 기회를 준다
     // 가장 짧은 프레임 간격 = 화면 주사율로 본다. 아주 느린 기기에서 이 값이 느린 프레임으로 굳지 않게 50Hz(20ms) 위로는 잡지 않는다
     perf.vsync = Math.min(20, perf.vsync * 1.0005, Math.max(dtMs, 4));
     perf.samples.push(dtMs); perf.acc = (perf.acc || 0) + dtMs;
@@ -418,10 +457,97 @@ async function boot() {
     perf.acc = 0;
     const s = perf.samples.slice().sort((a, b) => a - b), med = s[s.length >> 1]; perf.samples.length = 0;
     if (now - perf.lastChange < 600) return;
-    if (med > perf.vsync * 1.45 && level > 0) { ceiling = Math.min(ceiling, level - 1); level--; }
-    else if (med < perf.vsync * 1.12 && level < ceiling && now - perf.lastChange > 4000) level++;
+    // 목표는 60fps. 120Hz 화면이라고 8ms를 기준으로 삼으면 멀쩡한 기기도 해상도를 깎는다
+    const T = Math.max(1000 / 60, perf.vsync);
+    if (med > T * 1.45 && level > 0) { ceiling = Math.min(ceiling, level - 1); perf.ceilT = now + 20000; level--; }
+    else if (med < T * 1.12 && level < ceiling && now - perf.lastChange > 4000) level++;
     else return;
     perf.lastChange = now; pr = LEVELS[level]; applySize();
+  }
+
+  /* ───────── 줌한 화면 위의 또렷한 캔버스 ───────── */
+  // 3D 화면 네 귀퉁이를 화면 좌표로 투영하고, 2D 캔버스를 matrix3d(사영 변환)로 정확히 그 자리에 얹는다.
+  // 캔버스 크기는 투영된 크기 × 기기 배율이라 글자가 기기 픽셀 그대로 찍힌다. 마우스는 그대로 3D 캔버스가 받는다.
+  const pv = new Vector3();
+  const toPx = p => { pv.copy(p).project(camera); return [(pv.x + 1) / 2 * innerWidth, (1 - pv.y) / 2 * innerHeight]; };
+  function homog(src, dst) {   // src 네 점 → dst 네 점 사영 변환 h0..h7
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = src[i], [u, v] = dst[i];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+    }
+    for (let c = 0; c < 8; c++) {
+      let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+      for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; }
+    }
+    return b.map((v, i) => v / A[i][i]);
+  }
+  // 겹친 캔버스는 화면 축에 맞춘 상자(기기 픽셀 단위로 맞춤)이고, 글 목록은 그 안에 아핀 변환으로 직접 그린다.
+  // CSS로 늘리거나 기울이지 않으므로 글자가 기기 픽셀에 그대로 찍힌다. (모니터의 아주 작은 원근은 네 귀퉁이 최소제곱으로 흡수, 1px 안팎)
+  function paintHD(d) {
+    const R = Math.min(devicePixelRatio || 1, 3), Lw = LAYOUT[ui.layout];
+    const xs = d.map(p => p[0]), ys = d.map(p => p[1]);
+    const L = Math.floor(Math.min(...xs) * R - 2) / R, T = Math.floor(Math.min(...ys) * R - 2) / R;
+    const bw = Math.min(4096, Math.ceil((Math.max(...xs) - L) * R + 2)), bh = Math.min(4096, Math.ceil((Math.max(...ys) - T) * R + 2));
+    if (hd.cv.width !== bw || hd.cv.height !== bh) { hd.cv.width = bw; hd.cv.height = bh; hd.cv.style.width = bw / R + 'px'; hd.cv.style.height = bh / R + 'px'; }
+    const u = d.map(p => (p[0] - L) * R), v = d.map(p => (p[1] - T) * R), W = Lw.W, H = Lw.H;   // d: 왼위, 오른위, 오른아래, 왼아래
+    const a = (u[1] - u[0] + u[2] - u[3]) / (2 * W), c = (u[3] - u[0] + u[2] - u[1]) / (2 * H), e = (u[0] + u[1] + u[2] + u[3]) / 4 - a * W / 2 - c * H / 2;
+    const b = (v[1] - v[0] + v[2] - v[3]) / (2 * W), dd = (v[3] - v[0] + v[2] - v[1]) / (2 * H), f = (v[0] + v[1] + v[2] + v[3]) / 4 - b * W / 2 - dd * H / 2;
+    paint(hd.cv, [a, b, c, dd, e, f]);
+    const x = hd.cv.getContext('2d'), toB = ([px, py]) => [(px - L) * R, (py - T) * R];
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    // 3D 합성과 같은 비네팅 (선형 공간에서 곱하던 값을 sRGB로 옮겨 곱한다)
+    const [cx, cy] = toB([innerWidth / 2, innerHeight / 2]), r = innerHeight * 1.25 * R;
+    const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+    for (let i = 0; i <= 10; i++) {
+      const t = 1 - i / 10, ss = t * t * (3 - 2 * t), k = Math.round(255 * Math.pow(1 - .55 * (1 - ss), 1 / 2.2));
+      g.addColorStop(i / 10, `rgb(${k},${k},${k})`);
+    }
+    x.globalCompositeOperation = 'multiply'; x.fillStyle = g; x.fillRect(0, 0, bw, bh);
+    // 화면을 가리는 물체(포스트잇) 자리는 비워 3D 장면이 보이게
+    x.globalCompositeOperation = 'destination-in';
+    x.beginPath(); d.map(toB).forEach(([p, q], i) => i ? x.lineTo(p, q) : x.moveTo(p, q)); x.closePath(); x.fillStyle = '#000'; x.fill();
+    x.globalCompositeOperation = 'destination-out';
+    for (const box of occluders) {
+      const pts = hull(box.map(p => toB(toPx(p))));
+      x.beginPath(); pts.forEach(([p, q], i) => i ? x.lineTo(p, q) : x.moveTo(p, q)); x.closePath(); x.fill(); x.lineWidth = 2; x.stroke();
+    }
+    x.globalCompositeOperation = 'source-over';
+    hd.L = L; hd.T = T; hd.pd = d; hd.d = d;
+    hd.cv.style.transform = `translate(${L}px, ${T}px)`;
+  }
+  function hull(P) {   // 볼록 껍질 (monotone chain)
+    P = P.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+    for (const p of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (const p of P.reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  }
+  const gap = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
+  function updateHD() {
+    if (!ui.zoom || leaving) { if (hd.on) hideHD(); return; }
+    const d = scrWorld.map(toPx), moved = hd.prev ? gap(d, hd.prev) : 1e9;
+    hd.prev = d; hd.d = d;
+    if (!hd.on) {
+      // 줌이 거의 끝나면(목표까지 2cm 안쪽) 띄운다
+      if (cur.pos.distanceToSquared(goal.pos) > 4e-4 || Math.abs(cur.fov - goal.fov) > 1) return;
+      hd.on = true; paintHD(d); texDirty = true;
+      hd.cv.style.transition = 'opacity .14s'; hd.cv.style.opacity = '1';
+      return;
+    }
+    const R = Math.min(devicePixelRatio || 1, 3), off = gap(d, hd.pd) * R;
+    if (off < .2) return;
+    // 아직 움직이는 중이면 그려 둔 그림을 사영 변환으로 따라 붙이고, 멈추면 그 자리에서 다시 또렷하게 그린다
+    if (moved * R < .05 || off > 40) { paintHD(d); return; }
+    const src = hd.pd.map(([x, y]) => [x - hd.L, y - hd.T]), H = homog(src, d);
+    hd.cv.style.transform = `matrix3d(${H[0]},${H[3]},0,${H[6]},${H[1]},${H[4]},0,${H[7]},0,0,1,0,${H[2]},${H[5]},0,1)`;
+  }
+  function hideHD() {
+    hd.on = false; hd.prev = null;
+    if (texDirty) paintTex();
+    hd.cv.style.transition = 'none'; hd.cv.style.opacity = '0';
   }
 
   /* ───────── 눌러서 가는 물건들 ───────── */
@@ -568,6 +694,7 @@ async function boot() {
 
   /* ───────── 루프 ───────── */
   root.classList.remove('loading'); root.classList.add('ready');
+  hitchUntil = performance.now() + 2000;   // 처음 몇 초(셰이더 준비, 텍스처 업로드)는 해상도 판단에서 뺀다
   drawMain(); drawSide(); syncBar(); resize();
   cur.pos.copy(goal.pos); cur.yaw = goal.yaw; cur.pitch = goal.pitch; cur.fov = goal.fov;
   document.fonts.ready.then(() => { drawMain(); drawSide(); });
@@ -590,6 +717,7 @@ async function boot() {
     camera.position.copy(cur.pos); camera.lookAt(tgt.copy(cur.pos).add(dirOf(cur.yaw, cur.pitch, dir)));
     if (Math.abs(camera.fov - cur.fov) > 1e-3) { camera.fov = cur.fov; camera.updateProjectionMatrix(); }
     camera.updateMatrixWorld();
+    updateHD();
     // 마우스가 움직였거나 카메라가 움직이는 동안에만 무엇을 가리키는지 다시 본다 (키보드로 고른 줄을 마우스 위치가 덮어쓰지 않게)
     const camMoving = cur.pos.distanceToSquared(goal.pos) > 1e-6 || Math.abs(goal.yaw - cur.yaw) > 1e-3;
     if (ndc.x < 2 && !drag && (needPick || (camMoving && !ui.zoom))) { needPick = false; setHover(pick()); }
@@ -614,7 +742,7 @@ async function boot() {
     raf = requestAnimationFrame(frame);
   }
   const api = {
-    pause() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; },
+    pause() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; if (hd.on) hideHD(); },
     resume() { if (running) return; running = true; last = performance.now(); lastInput = last; resize(); wake(); },
     // 확인용
     renderer, camera, ui, zoomIn, zoomOut, setCursor, look, setLook(y, p = 0) { look.yaw = y; look.pitch = p; setGoalHome(); cur.yaw = goal.yaw; cur.pitch = goal.pitch; wake(); },

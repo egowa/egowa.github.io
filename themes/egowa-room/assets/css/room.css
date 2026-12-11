@@ -15,7 +15,8 @@ a{color:inherit}
 
 /* 3D 방 */
 #room{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none;-webkit-tap-highlight-color:transparent}
-.static #room,.static .hud{display:none}
+#screen-hd{position:fixed;left:0;top:0;transform-origin:0 0;pointer-events:none;opacity:0;will-change:transform,opacity}
+.static #room,.static #screen-hd,.static .hud{display:none}
 .top{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px clamp(16px,3vw,32px);z-index:5;pointer-events:none}
 .top>*{pointer-events:auto}
 .mark{font-weight:700;font-size:18px;text-decoration:none;letter-spacing:-.01em;text-shadow:0 1px 12px rgba(0,0,0,.6)}
@@ -49,6 +50,7 @@ a{color:inherit}
 .list main{max-width:680px;margin:0 auto;padding:clamp(48px,9vh,96px) 22px 64px}
 .list nav.n{display:flex;gap:20px;flex-wrap:wrap;font-size:15px;color:var(--mute);margin-bottom:clamp(40px,7vh,72px)}
 .list nav.n a{text-decoration:none;padding:8px 0}
+#no-room{margin:-24px 0 40px;font-size:15px;line-height:1.6;color:var(--mute);border-left:2px solid currentColor;padding-left:12px}
 .list h1{font-size:34px;line-height:1.25;letter-spacing:-.025em;margin:0 0 18px;font-weight:700}
 .list .lede{margin:0}.list .lede+.lede{margin-top:12px;color:var(--mute)}
 .list h2{font-size:19px;font-weight:700;margin:64px 0 14px;display:inline-block;border-bottom:2px solid var(--ink);padding-bottom:2px}
