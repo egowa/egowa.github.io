@@ -1,4 +1,4 @@
-# room.blend 을 열어 정적 물체를 세 묶음으로 합치고, Cycles로 조명을 라이트맵에 구운 뒤 glTF로 내보낸다.
+# room.blend 을 열어 정적 물체를 여섯 묶음(벽·창, 바닥·천장, 책상, 랙, 방 뒤쪽 가구, 침대)으로 합치고, Cycles로 조명을 라이트맵에 구운 뒤 glTF로 내보낸다.
 # 실행: python bake.py [--size 2048] [--samples 256] [--only desk] [--noexport]
 import os as _os
 HERE = _os.path.dirname(_os.path.abspath(__file__)) + '/'
@@ -13,6 +13,10 @@ S = bpy.context.scene
 EXCLUDE = {'glass_l', 'glass_r', 'city', 'mon_main_screen', 'mon_side_screen', 'cam'}
 def group_of(n):
     if n in EXCLUDE: return None
+    # 고개를 돌리면 보이는 것들. 침대 쪽은 가까이 크게 보이므로 따로 한 장을 준다
+    if n.startswith(('f_bed', 'f_mattress', 'f_duvet', 'f_pillow', 'f_headboard', 'f_rug', 'f_nightstand', 'f_ns_', 'f_nlamp')): return 'bed'
+    if n.startswith('f_'): return 'furn'
+    if n.startswith(('floor', 'ceiling', 'base_')): return 'floor'
     if n.startswith(('floor', 'ceiling', 'wall_', 'base_', 'sill', 'mullion', 'rail0', 'rail1', 'rail2', 'rail.', 'curtain', 'railing', 'rail_bar', 'frame', 'shelf')) or n.startswith('rail'):
         return 'shell'
     if n.startswith(('rack_', 'caster', 'patch_panel', 'switch', 'minipc', 'nas', 'patch_cable', 'plug_', 'powerstrip', 'power', 'router')):
@@ -26,7 +30,7 @@ bpy.ops.object.select_all(action='DESELECT')
 for o in S.objects:
     if o.parent:
         mw = o.matrix_world.copy(); o.parent = None; o.matrix_world = mw
-groups = {'shell': [], 'desk': [], 'rack': []}
+groups = {'shell': [], 'floor': [], 'desk': [], 'rack': [], 'furn': [], 'bed': []}
 for o in list(S.objects):
     if o.type not in ('MESH', 'CURVE'): continue
     g = group_of(o.name)

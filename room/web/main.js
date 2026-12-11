@@ -1,348 +1,626 @@
 // egowa — 원룸 창가 홈랩 책상. Blender에서 구운 방을 불러오고, 화면·LED·빗방울만 실시간으로 그린다.
-import * as THREE from 'three';
+//
+// 성능 원칙
+//  - 장면은 한 번만 그린다. 빗방울 유리가 비칠 바깥(도시+창 둘레)만 반 해상도로 따로 그리고, 유리가 화면에 없으면 건너뛴다.
+//  - 후처리는 직접 짠 짧은 체인(장면 → 1/4 번짐 두 단 → 합성 한 번). EffectComposer·UnrealBloom을 쓰지 않는다.
+//  - 해상도는 프레임 시간을 보고 스스로 내리고 올린다. 가만히 있으면 30fps로 쉰다. 글 목록(#list)이나 숨은 탭에서는 멈춘다.
+//  - 방 형태는 meshopt로 압축하고, 그리기 호출은 프레임당 20회 안쪽.
+import {
+  WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Vector2, Vector3, Box3, Ray, Frustum, Matrix4,
+  Mesh, Points, BufferGeometry, Float32BufferAttribute, PlaneGeometry, MeshBasicMaterial, ShaderMaterial, PointsMaterial,
+  TextureLoader, CanvasTexture, WebGLRenderTarget, HalfFloatType, SRGBColorSpace, NoColorSpace, RepeatWrapping,
+  AdditiveBlending, NoToneMapping, MathUtils, Raycaster, LinearFilter, LoadingManager
+} from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
 const $ = q => document.querySelector(q);
 const root = document.documentElement;
 const ASSETS = root.dataset.assets || 'assets/';
 const posts = JSON.parse($('#posts-data').textContent);
+const LINKS = JSON.parse(($('#links-data') || { textContent: '{}' }).textContent);
 const BASE = root.dataset.base || 'https://egowa.github.io/posts/';
 const href = p => p.u || BASE + encodeURIComponent(p.s) + '/';
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clamp = MathUtils.clamp;
 
-function webglOK() { try { const c = document.createElement('canvas'); return !!c.getContext('webgl2'); } catch (e) { return false; } }
-function goStatic(reason) { root.classList.add('static'); root.classList.remove('loading'); if (reason) console.info('static:', reason); }
-if (!webglOK() || location.hash === '#list') goStatic('no webgl or #list');
-else boot().catch(e => { console.error(e); goStatic('error'); });
+function webglOK() { try { return !!document.createElement('canvas').getContext('webgl2'); } catch (e) { return false; } }
+let room = null, booting = null;
+function goStatic(reason) { root.classList.add('static'); root.classList.remove('loading'); if (room) room.pause(); if (reason) console.info('static:', reason); }
+function goRoom() {
+  if (!webglOK()) return false;
+  root.classList.remove('static');
+  if (room) { room.resume(); return true; }
+  if (!booting) booting = boot().then(r => { room = r; }).catch(e => { console.error(e); goStatic('error'); });
+  return true;
+}
+// 첫 화면 ↔ 기본 페이지(#list)는 새로 고치지 않고 오간다. 목록에 있는 동안 3D는 완전히 멈춘다.
+$('#to-list').addEventListener('click', e => { e.preventDefault(); goStatic(); history.replaceState(null, '', '#list'); scrollTo(0, 0); });
+$('#to-room').addEventListener('click', e => { if (location.hash !== '#list') return; e.preventDefault(); history.replaceState(null, '', location.pathname + location.search); if (!goRoom()) goStatic(); });
+addEventListener('hashchange', () => { if (location.hash === '#list') goStatic(); else goRoom(); });
+if (!webglOK() || location.hash === '#list') goStatic(!webglOK() ? 'no webgl2' : '#list');
+else goRoom();
 
 async function boot() {
   root.classList.add('loading');
   const bar = $('#load i');
   const meta = await (await fetch(ASSETS + 'scene.json')).json();
+  const V = a => new Vector3(...a);
+  let raf = 0, running = false, last = performance.now(), ledT = 0, skip = false, minuteT = 0;
 
   /* ───────── 렌더러, 장면 ───────── */
   const canvas = $('#room');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NoToneMapping;
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#05060c');
-  const camera = new THREE.PerspectiveCamera(meta.camera.vfov, meta.camera.aspect, .02, 200);
+  // 기본 프레임버퍼는 마지막 합성 한 번만 받으므로 안티앨리어싱을 끈다 (MSAA는 장면 렌더 타깃에서만)
+  const renderer = new WebGLRenderer({ canvas, antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  renderer.outputColorSpace = SRGBColorSpace;
+  renderer.toneMapping = NoToneMapping;
+  const gl = renderer.getContext();
+  const scene = new Scene();
+  scene.background = new Color('#05060c');
+  const camera = new PerspectiveCamera(meta.camera.vfov, meta.camera.aspect, .02, 200);
+  const ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   /* ───────── 불러오기 (진행률 표시) ───────── */
-  const manager = new THREE.LoadingManager();
+  const manager = new LoadingManager();
   manager.onProgress = (_, done, total) => { bar.style.width = `${Math.round(done / total * 100)}%`; };
-  const tl = new THREE.TextureLoader(manager);
-  const loadTex = (name, flip = false) => new Promise((res, rej) => tl.load(ASSETS + name, t => { t.flipY = flip; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); res(t); }, undefined, rej));
-  const [gltf, tShell, tDesk, tRack, tCity, tDrops] = await Promise.all([
-    new GLTFLoader(manager).loadAsync(ASSETS + 'room.glb'),
-    loadTex('bake_shell.webp'), loadTex('bake_desk.webp'), loadTex('bake_rack.webp'), loadTex('city.jpg', true), loadTex('drops.png', true)
+  const tl = new TextureLoader(manager);
+  const loadTex = (name, flip = false, srgb = true) => new Promise((res, rej) => tl.load(ASSETS + name, t => { t.flipY = flip; t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace; t.anisotropy = ANISO; res(t); }, undefined, rej));
+  const GROUPS = meta.bake_groups || ['shell', 'floor', 'desk', 'rack', 'furn', 'bed'];
+  const loader = new GLTFLoader(manager); loader.setMeshoptDecoder(MeshoptDecoder);
+  const [gltf, tCity, tDrops, ...tBaked] = await Promise.all([
+    loader.loadAsync(ASSETS + 'room.glb'), loadTex('city.webp', true), loadTex('drops.webp', true, false),
+    ...GROUPS.map(g => loadTex(`bake_${g}.webp`))
   ]);
-  tDrops.colorSpace = THREE.NoColorSpace; tDrops.wrapS = tDrops.wrapT = THREE.RepeatWrapping;
-  const baked = { baked_shell: tShell, baked_desk: tDesk, baked_rack: tRack };
+  tDrops.wrapS = tDrops.wrapT = RepeatWrapping; tDrops.anisotropy = 1;
+  const baked = Object.fromEntries(GROUPS.map((g, i) => ['baked_' + g, tBaked[i]]));
+  const outside = [];   // 유리 너머로 비칠 물체 (도시, 창 둘레)
   gltf.scene.traverse(o => {
     if (!o.isMesh) return;
     const key = Object.keys(baked).find(k => o.name.startsWith(k) || (o.parent && o.parent.name.startsWith(k)));
-    o.material = new THREE.MeshBasicMaterial({ map: baked[key] || null, color: baked[key] ? 0xffffff : 0x111111 });
+    o.material = new MeshBasicMaterial({ map: baked[key] || null, color: baked[key] ? 0xffffff : 0x111111 });
+    o.matrixAutoUpdate = false; o.updateMatrix();
+    if (key === 'baked_shell') outside.push(o);
   });
+  gltf.scene.updateMatrixWorld(true);
   scene.add(gltf.scene);
 
   /* ───────── 네 귀퉁이로 사각형 만들기 ───────── */
-  function quad(c, mat, uv = [[0, 0], [1, 0], [1, 1], [0, 1]]) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute([...c[0], ...c[1], ...c[2], ...c[0], ...c[2], ...c[3]], 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute([...uv[0], ...uv[1], ...uv[2], ...uv[0], ...uv[2], ...uv[3]], 2));
-    g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat); scene.add(m); return m;
+  function quad(c, mat, add = true) {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute([...c[0], ...c[1], ...c[2], ...c[0], ...c[2], ...c[3]], 3));
+    g.setAttribute('uv', new Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
+    g.computeBoundingBox(); g.computeBoundingSphere();
+    const m = new Mesh(g, mat); m.matrixAutoUpdate = false; if (add) scene.add(m); return m;
   }
-  const V = a => new THREE.Vector3(...a);
-
-  // 창밖 도시
-  quad(meta.city, new THREE.MeshBasicMaterial({ map: tCity, color: new THREE.Color(1.0, 1.0, 1.0) }));
+  const city = quad(meta.city, new MeshBasicMaterial({ map: tCity }));
+  outside.push(city);
+  outside.forEach(o => o.layers.enable(1));
 
   /* ───────── 모니터 화면 (캔버스) ───────── */
-  const scr = {
-    main: makeScreen(meta.mon_main_screen, 1600, 900),
-    side: makeScreen(meta.mon_side_screen, 720, 1280)
-  };
-  function makeScreen(c, w, h) {
-    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
-    const mesh = quad(c, new THREE.MeshBasicMaterial({ map: t }));
-    mesh.position.add(new THREE.Vector3().subVectors(V(c[0]), V(c[1])).cross(new THREE.Vector3().subVectors(V(c[3]), V(c[0]))).normalize().multiplyScalar(-.0006));
-    return { cv, x: cv.getContext('2d'), t, mesh, w, h, corners: c };
+  const mc = meta.mon_main_screen.map(V);
+  const screenW = mc[0].distanceTo(mc[1]);
+  const mainCv = document.createElement('canvas'); mainCv.width = 1600; mainCv.height = 900;
+  const mainTex = new CanvasTexture(mainCv); mainTex.colorSpace = SRGBColorSpace; mainTex.anisotropy = ANISO;
+  const mainMesh = quad(meta.mon_main_screen, new MeshBasicMaterial({ map: mainTex }));
+  const sideCv = document.createElement('canvas'); sideCv.width = 540; sideCv.height = 960;
+  const sideTex = new CanvasTexture(sideCv); sideTex.colorSpace = SRGBColorSpace; sideTex.anisotropy = ANISO;
+  const sideMesh = quad(meta.mon_side_screen, new MeshBasicMaterial({ map: sideTex }));
+  // 화면을 아주 살짝 앞으로 (구운 화면과 겹쳐 깜빡이지 않게)
+  for (const [m, c] of [[mainMesh, meta.mon_main_screen], [sideMesh, meta.mon_side_screen]]) {
+    const n = new Vector3().subVectors(V(c[1]), V(c[0])).cross(new Vector3().subVectors(V(c[3]), V(c[0]))).normalize();
+    m.position.addScaledVector(n, .0006); m.updateMatrix();
   }
 
-  /* ───────── 빗방울 유리 (화면 공간 굴절) ───────── */
-  const rt = new THREE.WebGLRenderTarget(4, 4, { colorSpace: THREE.SRGBColorSpace, samples: 0 });
-  const glassMat = new THREE.ShaderMaterial({
-    uniforms: { tScene: { value: rt.texture }, tDrops: { value: tDrops }, res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 } },
+  /* ───────── 빗방울 유리: 바깥만 반 해상도로 그려 둔 그림을 굴절해 비춘다 ───────── */
+  const rtOut = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: true });
+  const glassMat = new ShaderMaterial({
+    uniforms: { tScene: { value: rtOut.texture }, tDrops: { value: tDrops }, res: { value: new Vector2(1, 1) }, time: { value: 0 } },
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
     fragmentShader: `uniform sampler2D tScene; uniform sampler2D tDrops; uniform vec2 res; uniform float time; varying vec2 vUv;
       vec3 S(vec2 u){ return texture2D(tScene, clamp(u, .001, .999)).rgb; }
       void main(){
-        vec2 suv = gl_FragCoord.xy / res, px = 1. / res;
+        vec2 suv = gl_FragCoord.xy / res, px = 2. / res;
         vec2 p = vUv * vec2(1.15, 1.35);
-        // 붙어 있는 물방울
         vec4 a = texture2D(tDrops, p);
-        // 천천히 미끄러지는 큰 물방울 (같은 그림을 다른 크기로, 굵은 방울만)
         vec4 b = texture2D(tDrops, p * vec2(.72, .62) + vec2(.37, time * .011));
         float wb = smoothstep(.6, .85, b.b) * b.a;
         vec2 n = (a.rg * 2. - 1.) * a.a;
         n = mix(n, b.rg * 2. - 1., wb);
         float h = max(a.b, b.b * wb), wet = max(a.a, wb);
-        // 젖은 유리 너머: 살짝 번진 도시
-        vec3 base = S(suv) * .36 + (S(suv + vec2(px.x, px.y) * 1.6) + S(suv - vec2(px.x, px.y) * 1.6) + S(suv + vec2(px.x, -px.y) * 1.6) + S(suv + vec2(-px.x, px.y) * 1.6)) * .16;
-        // 물방울은 작은 렌즈: 뒤의 풍경을 끌어와 비친다
+        vec3 base = S(suv) * .36 + (S(suv + px) + S(suv - px) + S(suv + vec2(px.x, -px.y)) + S(suv + vec2(-px.x, px.y))) * .16;
         vec3 drop = S(suv - n * vec2(res.y / res.x, 1.) * .028);
         vec3 c = mix(base, drop, smoothstep(.05, .5, wet));
         float rim = smoothstep(.45, .95, length(n)) * wet;
         c *= 1. + h * .18 - rim * .45;
-        // 책상 스탠드가 물방울 위에 맺히는 작은 빛
         float sp = pow(max(dot(n, normalize(vec2(-.5, .6))), 0.), 7.) * wet;
         c += vec3(1., .82, .58) * sp * .32;
         c = mix(c, c * vec3(.93, .97, 1.05), .35);
         gl_FragColor = vec4(c, 1.);
-        #include <colorspace_fragment>
       }`
   });
   const glass = [quad(meta.glass_l, glassMat), quad(meta.glass_r, glassMat)];
-  glass.forEach(g => g.renderOrder = 10);
+  glass.forEach(g => { g.renderOrder = 10; g.layers.disable(1); });
+  const glassBox = new Box3(); glass.forEach(g => glassBox.union(g.geometry.boundingBox));
 
-  /* ───────── 마무리: 밝은 곳만 살짝 번지게, 가장자리는 어둡게, 아주 옅은 필름 입자 ───────── */
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 }));
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .3, .5, .9);
-  composer.addPass(bloom);
-  const grade = new ShaderPass({
-    uniforms: { tDiffuse: { value: null }, time: { value: 0 }, aspect: { value: 1 } },
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-    fragmentShader: `uniform sampler2D tDiffuse; uniform float time, aspect; varying vec2 vUv;
+  /* ───────── 스위치 LED: 점 하나짜리 그리기 한 번 ───────── */
+  const ledTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.2, 'rgba(255,255,255,.8)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new CanvasTexture(c); })();
+  const ledGeo = new BufferGeometry();
+  ledGeo.setAttribute('position', new Float32BufferAttribute(meta.switch_leds.flatMap(p => [p[0], p[1], p[2] + .004]), 3));
+  const ledBase = meta.switch_leds.map((_, i) => i < 15 ? [.43, 1, .56] : [1, .75, .29]);
+  const ledCol = new Float32BufferAttribute(ledBase.flat(), 3); ledGeo.setAttribute('color', ledCol);
+  const leds = new Points(ledGeo, new PointsMaterial({ map: ledTex, size: .012, vertexColors: true, blending: AdditiveBlending, depthWrite: false, transparent: true }));
+  leds.matrixAutoUpdate = false; scene.add(leds);
+
+  /* ───────── 후처리: 장면 → 밝은 곳 1/4 · 1/8 번짐 → 합성(비네팅, 필름 입자, sRGB) ───────── */
+  const isMobile = matchMedia('(pointer: coarse)').matches;
+  const rtScene = new WebGLRenderTarget(4, 4, { type: HalfFloatType, samples: 0 });
+  const rtA = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: false }), rtB = rtA.clone(), rtC = rtA.clone(), rtD = rtA.clone();
+  [rtA, rtB, rtC, rtD].forEach(r => { r.texture.minFilter = r.texture.magFilter = LinearFilter; r.texture.generateMipmaps = false; });
+  const fsCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const fsQuad = new Mesh(new PlaneGeometry(2, 2));
+  const VS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
+  const brightMat = new ShaderMaterial({
+    uniforms: { t: { value: null }, texel: { value: new Vector2() } }, vertexShader: VS, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D t; uniform vec2 texel; varying vec2 vUv;
+      vec3 f(vec2 o){ vec3 c = texture2D(t, vUv + o * texel).rgb; float l = max(c.r, max(c.g, c.b)); float k = clamp((l - .62) / .5, 0., 1.); return c * k * k; }
+      void main(){ gl_FragColor = vec4((f(vec2(-1., -1.)) + f(vec2(1., -1.)) + f(vec2(-1., 1.)) + f(vec2(1., 1.))) * .25, 1.); }`
+  });
+  const blurMat = new ShaderMaterial({
+    uniforms: { t: { value: null }, dir: { value: new Vector2() } }, vertexShader: VS, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D t; uniform vec2 dir; varying vec2 vUv;
+      void main(){ vec3 c = texture2D(t, vUv).rgb * .227;
+        c += (texture2D(t, vUv + dir * 1.385).rgb + texture2D(t, vUv - dir * 1.385).rgb) * .316;
+        c += (texture2D(t, vUv + dir * 3.231).rgb + texture2D(t, vUv - dir * 3.231).rgb) * .07;
+        gl_FragColor = vec4(c, 1.); }`
+  });
+  const downMat = new ShaderMaterial({
+    uniforms: { t: { value: null }, texel: { value: new Vector2() } }, vertexShader: VS, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D t; uniform vec2 texel; varying vec2 vUv;
+      void main(){ gl_FragColor = vec4((texture2D(t, vUv + texel * vec2(-.5)).rgb + texture2D(t, vUv + texel * vec2(.5)).rgb + texture2D(t, vUv + texel * vec2(-.5, .5)).rgb + texture2D(t, vUv + texel * vec2(.5, -.5)).rgb) * .25, 1.); }`
+  });
+  const finalMat = new ShaderMaterial({
+    uniforms: { tScene: { value: rtScene.texture }, tB1: { value: rtA.texture }, tB2: { value: rtC.texture }, time: { value: 0 }, aspect: { value: 1 }, fade: { value: 0 } },
+    vertexShader: VS, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D tScene, tB1, tB2; uniform float time, aspect, fade; varying vec2 vUv;
       float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       void main(){
-        vec3 c = texture2D(tDiffuse, vUv).rgb;
+        vec3 c = texture2D(tScene, vUv).rgb + texture2D(tB1, vUv).rgb * .32 + texture2D(tB2, vUv).rgb * .26;
         vec2 q = (vUv - .5) * vec2(aspect, 1.);
         c *= mix(1., smoothstep(1.25, .25, length(q)), .55);
-        c += (rnd(vUv * 1000. + fract(time) * 37.) - .5) * .008;
+        c = mix(c, vec3(.0016, .0018, .0039), fade);
         gl_FragColor = vec4(c, 1.);
+        #include <colorspace_fragment>
+        gl_FragColor.rgb += (rnd(vUv * 1000. + fract(time) * 37.) - .5) * .008;
       }`
   });
-  composer.addPass(grade);
-  composer.addPass(new OutputPass());
+  function pass(mat, target) { fsQuad.material = mat; renderer.setRenderTarget(target); renderer.render(fsQuad, fsCam); }
 
-  /* ───────── 스위치 LED (깜빡임) ───────── */
-  const ledTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.2, 'rgba(255,255,255,.8)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
-  const leds = meta.switch_leds.map((p, i) => {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: ledTex, color: i < 15 ? 0x6dff8e : 0xffbe4a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-    s.position.copy(V(p)).add(new THREE.Vector3(0, 0, .004)); s.scale.setScalar(.012); scene.add(s); return s;
-  });
-
-  /* ───────── 패치 포트 = 글 ───────── */
-  const ringTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); x.strokeStyle = '#fff'; x.lineWidth = 10; x.shadowColor = '#fff'; x.shadowBlur = 16; x.strokeRect(24, 30, 80, 68); return new THREE.CanvasTexture(c); })();
-  const hitGeo = new THREE.BoxGeometry(.016, .03, .004);
-  const ports = meta.ports.slice(0, posts.length).map((p, i) => {
-    const m = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false }));
-    m.position.copy(V(p)); m.userData.i = i; scene.add(m);
-    const ring = new THREE.Sprite(new THREE.SpriteMaterial({ map: ringTex, color: 0x8fb0ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
-    ring.position.copy(V(p)).add(new THREE.Vector3(0, 0, .006)); ring.scale.setScalar(.03); scene.add(ring); m.userData.ring = ring;
-    return m;
-  });
-
-  /* ───────── 화면 그리기 ───────── */
-  await Promise.race([document.fonts.load('600 40px "Pretendard Variable"'), new Promise(r => setTimeout(r, 2000))]);
-  const SANS = '"Pretendard Variable", Pretendard, sans-serif', MONO = '"JetBrains Mono", ui-monospace, monospace';
-  let hover = -1, selected = -1;
-  function drawMain() {
-    const { x, w, h } = scr.main;
-    const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#151827'); g.addColorStop(1, '#232338'); x.fillStyle = g; x.fillRect(0, 0, w, h);
-    x.fillStyle = '#0e0f13'; x.fillRect(0, 0, w, 30);
-    x.font = `500 15px ${MONO}`; x.fillStyle = '#8c96aa'; x.fillText('1  2  3', 16, 20);
-    const now = new Date(); x.textAlign = 'right'; x.fillText(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`, w - 16, 20); x.textAlign = 'left';
-    // 브라우저 창
-    const bx = 40, by = 56, bw = w - 80, bh = h - 96;
-    x.fillStyle = '#131416'; roundRect(x, bx, by, bw, bh, 10); x.fill();
-    x.strokeStyle = '#7aa2ff'; x.lineWidth = 2; roundRect(x, bx, by, bw, bh, 10); x.stroke();
-    x.fillStyle = '#1c1d21'; x.fillRect(bx + 2, by + 2, bw - 4, 40);
-    x.fillStyle = '#2a2c31'; roundRect(x, bx + 90, by + 10, bw - 180, 22, 11); x.fill();
-    x.fillStyle = '#9a9ca2'; x.font = `500 14px ${SANS}`; x.fillText(selected >= 0 ? `egowa.github.io/posts/${posts[selected].s}/` : 'egowa.github.io', bx + 106, by + 26);
-    const cx = bx + 140, cw = bw - 280;
-    if (selected < 0) {
-      x.fillStyle = '#e9e9ea'; x.font = `700 40px ${SANS}`; x.fillText('안녕하세요, egowa예요.', cx, by + 130);
-      x.fillStyle = '#9a9ca2'; x.font = `400 19px ${SANS}`; x.fillText('집에 작은 서버를 두고 네트워크와 리눅스를 만지면서 겪은 일을 적습니다.', cx, by + 172);
-      x.fillStyle = '#e9e9ea'; x.font = `700 19px ${SANS}`; x.fillText('글', cx, by + 236); x.fillRect(cx, by + 244, 20, 2);
-      posts.slice(0, 12).forEach((p, i) => {
-        const y = by + 284 + i * 41;
-        if (i === hover) { x.fillStyle = 'rgba(122,162,255,.14)'; x.fillRect(cx - 12, y - 27, cw + 24, 38); }
-        x.fillStyle = '#6f7176'; x.font = `500 15px ${SANS}`; x.fillText(String(posts.length - i), cx, y);
-        x.fillStyle = i === hover ? '#ffffff' : '#d6d6d9'; x.font = `500 19px ${SANS}`; x.fillText(clip(x, p.t, cw - 170), cx + 44, y);
-        x.fillStyle = '#6f7176'; x.font = `400 15px ${SANS}`; x.textAlign = 'right'; x.fillText(p.d.replace(/\./g, '. ') + '.', cx + cw, y); x.textAlign = 'left';
-      });
-    } else {
-      const p = posts[selected];
-      const L = bx + 110, LW = bw - 220;
-      x.fillStyle = '#7aa2ff'; x.font = `600 22px ${SANS}`; x.fillText(`No.${posts.length - selected}   ${p.d.replace(/\./g, '. ')}.   ${p.m}분`, L, by + 116);
-      x.fillStyle = '#f4f4f5'; x.font = `700 60px ${SANS}`;
-      const lines = wrap(x, p.t, LW).slice(0, 2); lines.forEach((l, i) => x.fillText(l, L, by + 190 + i * 74));
-      let y = by + 190 + (lines.length - 1) * 74 + 36;
-      x.font = `500 18px ${SANS}`; let tx = L;
-      p.g.forEach(t => { const tw = x.measureText(t).width + 26; x.fillStyle = '#24262c'; roundRect(x, tx, y, tw, 34, 17); x.fill(); x.fillStyle = '#b9bbc1'; x.fillText(t, tx + 13, y + 23); tx += tw + 8; });
-      y += 34 + 52;
-      x.fillStyle = '#c5c7cc'; x.font = `400 28px ${SANS}`;
-      const body = wrap(x, p.x, LW), max = Math.max(2, Math.floor((by + bh - 120 - y) / 46));
-      const shown = body.slice(0, max); shown.forEach((l, i) => x.fillText(i === max - 1 && body.length > max ? l.replace(/[.,]?$/, ' …') : l, L, y + 28 + i * 46));
-      const yb = Math.min(y + shown.length * 46 + 44, by + bh - 96);
-      x.fillStyle = '#7aa2ff'; roundRect(x, L, yb, 190, 60, 30); x.fill();
-      x.fillStyle = '#0d1020'; x.font = `700 24px ${SANS}`; x.fillText('글 읽기  ↵', L + 36, yb + 39);
-    }
-    scr.main.t.needsUpdate = true;
-  }
-  const term = ['egowa@arch ~ $ journalctl -fu adguardhome'];
-  for (let i = 0; i < 26; i++) term.push(`02:${String(10 + (i >> 2)).padStart(2, '0')}:${String((i * 7) % 60).padStart(2, '0')} query ${['github.com', 'nixos.org', 'tailscale.com', 'jellyfin.home', 'cache.nixos.org', 'archlinux.org'][i % 6]} A`);
-  const domains = ['github.com', 'nixos.org', 'tailscale.com', 'jellyfin.home', 'cache.nixos.org', 'archlinux.org', 'hub.docker.com', 'gohugo.io'];
-  function drawSide() {
-    const { x, w, h } = scr.side;
-    x.fillStyle = '#0e0f13'; x.fillRect(0, 0, w, h);
-    x.strokeStyle = '#7aa2ff'; x.lineWidth = 2; roundRect(x, 12, 40, w - 24, h - 60, 10); x.stroke();
-    x.font = `500 19px ${MONO}`;
-    const lh = 29, max = Math.floor((h - 100) / lh);
-    term.slice(-max).forEach((l, i) => {
-      x.fillStyle = l.startsWith('egowa@') ? '#7aa2ff' : l.includes('cat ') ? '#e9e9ea' : l.includes('BLOCK') ? '#ff8f8f' : '#9aa1ae';
-      x.fillText(l.slice(0, 52), 30, 80 + i * lh);
-    });
-    scr.side.t.needsUpdate = true;
-  }
-  let termTimer = 0;
-  function tickTerm(dt) {
-    termTimer -= dt; if (termTimer > 0) return; termTimer = .6 + Math.random() * 1.6;
-    const t = new Date(); const ts = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
-    const d = domains[Math.random() * domains.length | 0];
-    term.push(Math.random() < .08 ? `${ts} BLOCK ads.example.net` : `${ts} query ${d} A`); drawSide();
-  }
+  /* ───────── 모니터 속 글 목록 ───────── */
+  await Promise.race([Promise.all([document.fonts.load('600 40px "Pretendard Variable"'), document.fonts.load('500 16px "JetBrains Mono"')]), new Promise(r => setTimeout(r, 1800))]);
+  const SANS = '"Pretendard Variable", Pretendard, system-ui, sans-serif', MONO = '"JetBrains Mono", ui-monospace, monospace';
+  const ui = { cursor: 0, top: 0, hoverBtn: false, layout: 'wide', zoom: false, rows: [], btn: null, list: null };
+  const N = posts.length;
+  const LAYOUT = {
+    // 화면 좌표: 넓은 화면은 1600×900, 좁은 화면(휴대폰)은 글자를 크게 쓰려고 560×315 (휴대폰 화면에서 제목이 14px 안팎)
+    wide: { W: 1600, H: 900 },
+    compact: { W: 560, H: 315 }
+  };
+  const fmtDate = d => d.replace(/\./g, '. ') + '.';
   function roundRect(x, a, b, w, h, r) { x.beginPath(); x.moveTo(a + r, b); x.arcTo(a + w, b, a + w, b + h, r); x.arcTo(a + w, b + h, a, b + h, r); x.arcTo(a, b + h, a, b, r); x.arcTo(a, b, a + w, b, r); x.closePath(); }
   function clip(x, s, w) { if (x.measureText(s).width <= w) return s; while (s.length && x.measureText(s + '…').width > w) s = s.slice(0, -1); return s + '…'; }
-  function wrap(x, s, w) { const out = []; let line = ''; for (const word of s.split(' ')) { const t = line ? line + ' ' + word : word; if (x.measureText(t).width > w && line) { out.push(line); line = word; } else line = t; } if (line) out.push(line); return out; }
-  drawMain(); drawSide();
+  function wrap(x, s, w) {
+    const out = []; let line = '';
+    for (const word of s.split(' ')) {
+      const t = line ? line + ' ' + word : word;
+      if (x.measureText(t).width > w && line) { out.push(line); line = word; } else line = t;
+      while (x.measureText(line).width > w && line.length > 1) { let k = line.length; while (k > 1 && x.measureText(line.slice(0, k)).width > w) k--; out.push(line.slice(0, k)); line = line.slice(k); }
+    }
+    if (line) out.push(line); return out;
+  }
+  function clock() { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+  function visibleRows() { return ui.layout === 'wide' ? 12 : 6; }
+  function keepInView() { const v = visibleRows(); if (ui.cursor < ui.top) ui.top = ui.cursor; if (ui.cursor >= ui.top + v) ui.top = ui.cursor - v + 1; ui.top = clamp(ui.top, 0, Math.max(0, N - v)); }
 
-  /* ───────── 카메라 ───────── */
-  const home = { pos: V(meta.camera.pos), target: V(meta.camera.target) };
-  const mc = meta.mon_main_screen.map(V);
+  function drawMain() {
+    const L = LAYOUT[ui.layout], { W, H } = L, x = mainCv.getContext('2d');
+    x.setTransform(mainCv.width / W, 0, 0, mainCv.height / H, 0, 0);
+    const k = W / 1600;   // 좁은 화면은 같은 구성을 반으로 줄인 좌표계에서 글자만 키운다
+    const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#141826'); g.addColorStop(1, '#22233a'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+    // 상단 바
+    const tb = ui.layout === 'wide' ? 30 : 16;
+    x.fillStyle = '#0d0e12'; x.fillRect(0, 0, W, tb);
+    x.font = `600 ${ui.layout === 'wide' ? 14 : 9}px ${MONO}`; x.textBaseline = 'middle';
+    ['1', '2', '3'].forEach((s, i) => { const r = ui.layout === 'wide' ? 1 : .6, cx = 22 * r + i * 30 * r; if (i === 0) { x.fillStyle = '#7aa2ff'; roundRect(x, cx - 9 * r, tb / 2 - 8 * r, 18 * r, 16 * r, 8 * r); x.fill(); } x.fillStyle = i === 0 ? '#0d1020' : '#7d8597'; x.textAlign = 'center'; x.fillText(s, cx, tb / 2 + 1); });
+    x.textAlign = 'right'; x.fillStyle = '#a6adbd'; x.fillText(clock(), W - 16, tb / 2 + 1);
+    x.textAlign = 'left';
+    // 브라우저 창
+    const m = ui.layout === 'wide' ? 34 : 8;
+    const bx = m, by = tb + (ui.layout === 'wide' ? 20 : 6), bw = W - m * 2, bh = H - by - (ui.layout === 'wide' ? 24 : 8);
+    x.fillStyle = '#121316'; roundRect(x, bx, by, bw, bh, 10 * Math.max(k, .7)); x.fill();
+    x.strokeStyle = '#7aa2ff'; x.lineWidth = ui.layout === 'wide' ? 2 : 1.5; roundRect(x, bx, by, bw, bh, 10 * Math.max(k, .7)); x.stroke();
+    const ah = ui.layout === 'wide' ? 44 : 22;
+    x.fillStyle = '#1a1b1f'; x.fillRect(bx + 1, by + 1, bw - 2, ah);
+    x.fillStyle = '#26282d'; roundRect(x, bx + (ui.layout === 'wide' ? 90 : 14), by + ah * .22, bw - (ui.layout === 'wide' ? 180 : 28), ah * .56, ah * .28); x.fill();
+    x.fillStyle = '#9a9ca2'; x.font = `500 ${ui.layout === 'wide' ? 14 : 9}px ${SANS}`;
+    x.fillText(`egowa.github.io/posts/${ui.zoom && N ? posts[ui.cursor].s + '/' : ''}`, bx + (ui.layout === 'wide' ? 108 : 26), by + ah / 2 + 1);
+    const cy0 = by + ah;
+    ui.rows = []; ui.btn = null;
+    if (ui.layout === 'wide') drawWide(x, bx, cy0, bw, by + bh - cy0); else drawCompact(x, bx, cy0, bw, by + bh - cy0);
+    x.textBaseline = 'alphabetic';
+    mainTex.needsUpdate = true;
+  }
+  function drawWide(x, bx, y0, bw, h) {
+    const lx = bx + 56, lw = 780, rowH = 50, v = visibleRows();
+    x.fillStyle = '#ececee'; x.font = `700 28px ${SANS}`; x.fillText('글', lx, y0 + 52);
+    x.fillStyle = '#7d8088'; x.font = `500 17px ${SANS}`; x.fillText(`${N}편 · 최신 글이 위`, lx + 40, y0 + 53);
+    const ry = y0 + 92;
+    for (let r = 0; r < v && ui.top + r < N; r++) {
+      const i = ui.top + r, p = posts[i], y = ry + r * rowH, on = i === ui.cursor;
+      if (on) {
+        x.fillStyle = ui.zoom ? 'rgba(122,162,255,.16)' : 'rgba(255,255,255,.05)'; roundRect(x, lx - 16, y, lw + 32, rowH - 6, 8); x.fill();
+        if (ui.zoom) { x.fillStyle = '#7aa2ff'; roundRect(x, lx - 16, y + 9, 4, rowH - 24, 2); x.fill(); }
+      }
+      const my = y + (rowH - 6) / 2;
+      x.fillStyle = on ? '#9fb8ff' : '#62656c'; x.font = `500 15px ${MONO}`; x.textAlign = 'right'; x.fillText(String(N - i).padStart(2, '0'), lx + 22, my + 1);
+      x.textAlign = 'left'; x.fillStyle = on ? '#ffffff' : '#cfd0d4'; x.font = `${on ? 600 : 500} 20px ${SANS}`; x.fillText(clip(x, p.t, lw - 190), lx + 44, my + 1);
+      x.fillStyle = '#6f7178'; x.font = `400 15px ${SANS}`; x.textAlign = 'right'; x.fillText(fmtDate(p.d), lx + lw, my + 1); x.textAlign = 'left';
+      ui.rows.push({ i, x0: lx - 16, y0: y, x1: lx + lw + 16, y1: y + rowH - 6 });
+    }
+    // 스크롤 막대
+    if (N > v) {
+      const sh = v * rowH - 6, th = Math.max(40, sh * v / N), ty = ry + (sh - th) * (ui.top / (N - v));
+      x.fillStyle = 'rgba(255,255,255,.06)'; roundRect(x, lx + lw + 30, ry, 4, sh, 2); x.fill();
+      x.fillStyle = 'rgba(255,255,255,.28)'; roundRect(x, lx + lw + 30, ty, 4, th, 2); x.fill();
+    }
+    // 오른쪽: 고른 글 미리보기
+    const px = bx + 56 + lw + 84, pw = bx + bw - 56 - px, p = posts[ui.cursor];
+    x.fillStyle = '#26282e'; x.fillRect(px - 42, y0 + 30, 1, h - 90);
+    if (p) {
+      let y = y0 + 60;
+      x.fillStyle = '#7aa2ff'; x.font = `600 16px ${SANS}`; x.fillText(`No.${N - ui.cursor}  ·  ${fmtDate(p.d)}  ·  ${p.m}분`, px, y);
+      y += 52; x.fillStyle = '#f4f4f5'; x.font = `700 34px ${SANS}`;
+      const tl = wrap(x, p.t, pw).slice(0, 3); tl.forEach((l, i) => x.fillText(l, px, y + i * 44)); y += (tl.length - 1) * 44 + 30;
+      x.font = `500 15px ${SANS}`; let tx = px;
+      (p.g || []).slice(0, 4).forEach(t => { const tw = x.measureText(t).width + 24; if (tx + tw > px + pw) return; x.fillStyle = '#23252b'; roundRect(x, tx, y, tw, 30, 15); x.fill(); x.fillStyle = '#b9bbc1'; x.fillText(t, tx + 12, y + 20); tx += tw + 8; });
+      y += 30 + 40;
+      x.fillStyle = '#b4b6bc'; x.font = `400 18px ${SANS}`;
+      const by = y0 + h - 150, max = Math.max(1, Math.floor((by - 24 - y) / 30)), body = wrap(x, p.x || '', pw);
+      body.slice(0, max).forEach((l, i) => x.fillText(i === max - 1 && body.length > max ? clip(x, l + '…', pw) : l, px, y + i * 30));
+      const bw2 = 168, bh2 = 50;
+      x.fillStyle = ui.hoverBtn ? '#9bb8ff' : '#7aa2ff'; roundRect(x, px, by, bw2, bh2, 25); x.fill();
+      x.fillStyle = '#0d1020'; x.font = `700 19px ${SANS}`; x.fillText('글 읽기', px + 30, by + 32); x.font = `600 17px ${MONO}`; x.fillText('↵', px + 120, by + 32);
+      ui.btn = { x0: px, y0: by, x1: px + bw2, y1: by + bh2 };
+    }
+    // 아래 도움말
+    const fy = y0 + h - 30;
+    x.fillStyle = '#1a1b1f'; x.fillRect(bx + 1, fy - 22, bw - 2, 51);
+    x.font = `500 14px ${MONO}`; x.fillStyle = '#80848f'; x.textBaseline = 'middle';
+    const hints = ui.zoom ? [['↑↓', '고르기'], ['↵', '읽기'], ['esc', '방으로']] : [['click', '모니터를 눌러 글 고르기']];
+    let hx = bx + 170;   // 왼쪽 아래 귀퉁이는 모니터 베젤에 붙은 포스트잇이 가린다
+    hints.forEach(([kk, t]) => { const kw = x.measureText(kk).width + 16; x.fillStyle = '#2a2c32'; roundRect(x, hx, fy - 12, kw, 24, 5); x.fill(); x.fillStyle = '#c9ccd4'; x.fillText(kk, hx + 8, fy + 1); x.fillStyle = '#80848f'; x.font = `500 15px ${SANS}`; x.fillText(t, hx + kw + 8, fy + 1); hx += kw + 8 + x.measureText(t).width + 28; x.font = `500 14px ${MONO}`; });
+    x.textAlign = 'right'; x.fillStyle = '#62656c'; x.font = `500 14px ${MONO}`; x.fillText(`${ui.cursor + 1} / ${N}`, bx + bw - 40, fy + 1); x.textAlign = 'left';
+  }
+  function drawCompact(x, bx, y0, bw, h) {
+    // 휴대폰: 미리보기 없이 큰 글자 목록만. 고른 글은 화면 아래 버튼 줄에 제목과 함께 나온다.
+    const lx = bx + 14, lw = bw - 28, rowH = 39, v = visibleRows();
+    const ry = y0 + 8;
+    for (let r = 0; r < v && ui.top + r < N; r++) {
+      const i = ui.top + r, p = posts[i], y = ry + r * rowH, on = i === ui.cursor;
+      if (on) { x.fillStyle = ui.zoom ? 'rgba(122,162,255,.2)' : 'rgba(255,255,255,.05)'; roundRect(x, lx - 6, y, lw + 12, rowH - 3, 6); x.fill(); }
+      const my = y + (rowH - 3) / 2;
+      x.fillStyle = on ? '#9fb8ff' : '#666a72'; x.font = `500 11px ${MONO}`; x.textAlign = 'right'; x.fillText(String(N - i).padStart(2, '0'), lx + 14, my + 1);
+      x.textAlign = 'left'; x.fillStyle = on ? '#fff' : '#d8d9dd'; x.font = `${on ? 600 : 500} 20px ${SANS}`; x.fillText(clip(x, p.t, lw - 32), lx + 24, my + 1);
+      ui.rows.push({ i, x0: lx - 6, y0: y, x1: lx + lw + 6, y1: y + rowH - 3 });
+    }
+    if (N > v) { const sh = v * rowH - 3, th = Math.max(20, sh * v / N), ty = ry + (sh - th) * (ui.top / (N - v)); x.fillStyle = 'rgba(255,255,255,.3)'; roundRect(x, bx + bw - 6, ty, 3, th, 1.5); x.fill(); }
+  }
+  // 세로 모니터: 애드가드 로그가 천천히 흐른다
+  const term = ['egowa@arch ~ $ journalctl -fu adguardhome'];
+  const domains = ['github.com', 'nixos.org', 'tailscale.com', 'jellyfin.home', 'cache.nixos.org', 'archlinux.org', 'hub.docker.com', 'gohugo.io'];
+  for (let i = 0; i < 26; i++) term.push(`02:${String(10 + (i >> 2)).padStart(2, '0')}:${String((i * 7) % 60).padStart(2, '0')} query ${domains[i % 6]} A`);
+  function drawSide() {
+    const x = sideCv.getContext('2d'), w = sideCv.width, h = sideCv.height, s = w / 720;
+    x.setTransform(s, 0, 0, s, 0, 0);
+    x.fillStyle = '#0e0f13'; x.fillRect(0, 0, 720, 1280);
+    x.strokeStyle = '#7aa2ff'; x.lineWidth = 2; roundRect(x, 12, 40, 696, 1220, 10); x.stroke();
+    x.font = `500 19px ${MONO}`; x.textBaseline = 'alphabetic';
+    const lh = 29, max = Math.floor(1180 / lh);
+    term.slice(-max).forEach((l, i) => { x.fillStyle = l.startsWith('egowa@') ? '#7aa2ff' : l.startsWith('#') ? '#e9e9ea' : l.includes('BLOCK') ? '#ff8f8f' : '#9aa1ae'; x.fillText(l.slice(0, 52), 30, 80 + i * lh); });
+    sideTex.needsUpdate = true;
+  }
+  let termTimer = 0;
+  function tickTerm(dt, visible) {
+    termTimer -= dt; if (termTimer > 0) return; termTimer = .8 + Math.random() * 1.6;
+    const t = new Date(); const ts = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+    term.push(Math.random() < .08 ? `${ts} BLOCK ads.example.net` : `${ts} query ${domains[Math.random() * domains.length | 0]} A`);
+    if (term.length > 80) term.splice(1, term.length - 60);
+    if (visible) drawSide(); else sideDirty = true;
+  }
+  let sideDirty = false;
+
+  /* ───────── 카메라: 의자 자리에서 고개를 좌우로 (약 ±120°) 돌려 본다 ───────── */
+  const eye = V(meta.camera.pos);
+  const fwd0 = V(meta.camera.target).sub(eye).normalize();
+  const YAW0 = Math.atan2(fwd0.x, -fwd0.z), PITCH0 = Math.asin(fwd0.y);
+  const YAW_MAX = MathUtils.degToRad(120), PITCH_MIN = MathUtils.degToRad(-38), PITCH_MAX = MathUtils.degToRad(32);
+  const dirOf = (yaw, pitch, out = new Vector3()) => out.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+  // look: 사용자가 돌린 시선(기준 방향에서 얼마나), cur: 지금 카메라, goal: 가려는 곳
+  const look = { yaw: 0, pitch: 0, vyaw: 0, vpitch: 0 };
+  const cur = { pos: eye.clone(), yaw: YAW0, pitch: PITCH0, fov: meta.camera.vfov }, goal = { pos: eye.clone(), yaw: YAW0, pitch: PITCH0, fov: meta.camera.vfov };
   const mCenter = mc[0].clone().add(mc[2]).multiplyScalar(.5);
-  const mNormal = new THREE.Vector3().subVectors(mc[1], mc[0]).cross(new THREE.Vector3().subVectors(mc[3], mc[0])).normalize();
-  const mWidth = mc[0].distanceTo(mc[1]);
-  // 모니터 앞: 화면 폭이 뷰포트에 들어오도록 거리를 잡는다 (세로 화면에서는 더 멀리)
-  const monitorView = { pos: new THREE.Vector3(), target: mCenter.clone() };
+  const mNormal = new Vector3().subVectors(mc[1], mc[0]).cross(new Vector3().subVectors(mc[3], mc[0])).normalize();
+  const mHeight = mc[0].distanceTo(mc[3]);
+  const monitorView = { pos: new Vector3(), yaw: 0, pitch: 0, fov: 40 };
+  let homeFov = meta.camera.vfov, portrait = false;
   function fitMonitor() {
-    const hf = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * camera.aspect);
-    const d = Math.max(.52, mWidth / 2 * 1.06 / Math.tan(hf / 2));
-    monitorView.pos.copy(mCenter).add(mNormal.clone().multiplyScalar(d)).add(new THREE.Vector3(0, .02, 0));
-    if (selected >= 0) goal.pos.copy(monitorView.pos);
+    // 화면 폭(또는 높이)이 뷰포트를 거의 채우도록 거리를 잡는다. 아래쪽 버튼 줄 자리는 비워 둔다.
+    const fov = 40, vf = MathUtils.degToRad(fov), hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+    const fill = portrait ? .98 : .9, uiPad = innerHeight > 0 ? (innerHeight - 88) / innerHeight : 1;
+    const dW = screenW / 2 / fill / Math.tan(hf / 2), dH = mHeight / 2 / (.94 * uiPad) / Math.tan(vf / 2);
+    const d = Math.max(dW, dH, .3);
+    monitorView.pos.copy(mCenter).addScaledVector(mNormal, d);
+    // 휴대폰 세로 화면: 화면을 위쪽으로 올려 아래 버튼 줄과 겹치지 않게
+    const shift = portrait ? -Math.tan(vf / 2) * d * .12 : -Math.tan(vf / 2) * d * .03;
+    monitorView.pos.y += shift;
+    const dir = mCenter.clone().sub(monitorView.pos).normalize();
+    monitorView.yaw = Math.atan2(dir.x, -dir.z); monitorView.pitch = Math.asin(dir.y); monitorView.fov = fov;
+    // 줌했을 때 화면 위 글자 크기를 보고 넓은/좁은 구성을 고른다
+    const onScreenW = screenW / (2 * d * Math.tan(hf / 2)) * innerWidth;
+    const layout = onScreenW >= 820 ? 'wide' : 'compact';
+    if (layout !== ui.layout) { ui.layout = layout; keepInView(); drawMain(); }
+    if (ui.zoom) setGoalMonitor();
   }
-  const cur = { pos: home.pos.clone(), target: home.target.clone() }, goal = { pos: home.pos.clone(), target: home.target.clone() };
-  let portrait = false, wasPortrait = false, pan = 0, panGoal = 0;
+  function setGoalHome() { goal.pos.copy(eye); goal.yaw = YAW0 + look.yaw; goal.pitch = PITCH0 + look.pitch; goal.fov = homeFov; }
+  function setGoalMonitor() { goal.pos.copy(monitorView.pos); goal.yaw = monitorView.yaw; goal.pitch = monitorView.pitch; goal.fov = monitorView.fov; }
+
+  /* ───────── 해상도: 프레임 시간을 보고 스스로 조절 ───────── */
+  const DPR = Math.min(devicePixelRatio || 1, 2);
+  const LEVELS = [.5, .6, .75, .9, 1, 1.25, 1.5, 1.75, 2].filter(l => l <= DPR + .01);
+  let level = LEVELS.reduce((b, l, i) => l <= Math.min(DPR, isMobile ? 1.5 : 1.5) ? i : b, 0), ceiling = LEVELS.length - 1;
+  let pr = LEVELS[level];
+  // ?pr=1 처럼 주면 해상도를 고정한다 (성능 비교용)
+  const fixedPr = +new URLSearchParams(location.search).get('pr') || 0;
+  if (fixedPr) pr = fixedPr;
+  function applySize() {
+    const w = innerWidth, h = innerHeight;
+    renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
+    const W = Math.max(1, Math.round(w * pr)), H = Math.max(1, Math.round(h * pr));
+    rtScene.setSize(W, H);
+    rtOut.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1));
+    const qw = Math.max(1, W >> 2), qh = Math.max(1, H >> 2), ew = Math.max(1, W >> 3), eh = Math.max(1, H >> 3);
+    rtA.setSize(qw, qh); rtB.setSize(qw, qh); rtC.setSize(ew, eh); rtD.setSize(ew, eh);
+    glassMat.uniforms.res.value.set(W, H);
+    finalMat.uniforms.aspect.value = w / h;
+    // 화면 글씨: 줌했을 때 화면에 보일 크기에 맞춰 캔버스 해상도를 정한다 (최대 2560)
+    const want = clamp(Math.round(innerWidth * pr * 1.05 / 128) * 128, 1280, 2560);
+    if (Math.abs(want - mainCv.width) > 200) { mainCv.width = want; mainCv.height = Math.round(want * 9 / 16); drawMain(); }
+  }
   function resize() {
-    const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false);
-    camera.aspect = w / h; portrait = camera.aspect < 1.15;
-    // 가로가 좁으면 세로 화각을 넓히되, 세로 화면에서는 좌우로 끌어서 둘러본다
-    const hf = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(meta.camera.vfov) / 2) * meta.camera.aspect);
-    camera.fov = portrait ? 64 : Math.max(meta.camera.vfov, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) / camera.aspect)) * .96);
-    camera.updateProjectionMatrix();
-    if (portrait && !wasPortrait) pan = panGoal = .62; wasPortrait = portrait;
+    camera.aspect = innerWidth / innerHeight; portrait = camera.aspect < 1.15;
+    const hf = 2 * Math.atan(Math.tan(MathUtils.degToRad(meta.camera.vfov) / 2) * meta.camera.aspect);
+    homeFov = portrait ? 66 : Math.max(meta.camera.vfov, MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) / camera.aspect)) * .96);
     fitMonitor();
-    const pr = renderer.getPixelRatio(); rt.setSize(Math.round(w * pr), Math.round(h * pr)); glassMat.uniforms.res.value.set(w * pr, h * pr);
-    composer.setPixelRatio(pr); composer.setSize(w, h); grade.uniforms.aspect.value = w / h;
+    if (!ui.zoom) setGoalHome();
+    // 세로 화면에서 처음 열면 창 대신 책상과 모니터 쪽을 보게
+    if (portrait && !aimed) { aimed = true; const d = new Vector3(-.3, .84, .25).sub(eye).normalize(); look.yaw = Math.atan2(d.x, -d.z) - YAW0; look.pitch = Math.asin(d.y) - PITCH0; if (!ui.zoom) setGoalHome(); }
+    applySize(); wake();
   }
-  addEventListener('resize', resize); resize();
+  let aimed = false;
+  addEventListener('resize', resize);
+  // 프레임 시간 기록: 수직동기 간격(가장 짧은 간격)보다 많이 길면 해상도를 한 단계 내리고, 오래 여유 있으면 한 단계 올린다
+  const perf = { samples: [], vsync: 1000 / 60, lastChange: 0 };
+  function adapt(now, dtMs) {
+    if (dtMs > 200 || fixedPr) return;   // 탭 전환 등
+    // 가장 짧은 프레임 간격 = 화면 주사율로 본다. 아주 느린 기기에서 이 값이 느린 프레임으로 굳지 않게 50Hz(20ms) 위로는 잡지 않는다
+    perf.vsync = Math.min(20, perf.vsync * 1.0005, Math.max(dtMs, 4));
+    perf.samples.push(dtMs); perf.acc = (perf.acc || 0) + dtMs;
+    if (perf.samples.length < 30 && !(perf.acc > 750 && perf.samples.length >= 6)) return;
+    perf.acc = 0;
+    const s = perf.samples.slice().sort((a, b) => a - b), med = s[s.length >> 1]; perf.samples.length = 0;
+    if (now - perf.lastChange < 600) return;
+    if (med > perf.vsync * 1.45 && level > 0) { ceiling = Math.min(ceiling, level - 1); level--; }
+    else if (med < perf.vsync * 1.12 && level < ceiling && now - perf.lastChange > 4000) level++;
+    else return;
+    perf.lastChange = now; pr = LEVELS[level]; applySize();
+  }
+
+  /* ───────── 눌러서 가는 물건들 ───────── */
+  const hot = [
+    { id: 'monitor', box: new Box3().setFromObject(mainMesh).expandByScalar(.02), tip: ['모니터', '글 목록 보기'], go: () => zoomIn() },
+    { id: 'bookcase', box: new Box3(V(meta.hotspots.bookcase[0]), V(meta.hotspots.bookcase[1])), tip: ['책장', '주제별로 보기'], go: () => leave(LINKS.tags) },
+    { id: 'cork', box: new Box3(V(meta.hotspots.cork[0]), V(meta.hotspots.cork[1])).expandByScalar(.03), tip: ['코르크 보드', '소개'], go: () => leave(LINKS.about) }
+  ].filter(h => h.id === 'monitor' || h.go);
 
   /* ───────── 상호작용 ───────── */
-  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(9, 9);
-  let look = { x: 0, y: 0 }, lookGoal = { x: 0, y: 0 }, drag = null;
-  canvas.addEventListener('pointermove', e => {
-    ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-    if (!portrait && hover < 0) { lookGoal.x = ndc.x; lookGoal.y = ndc.y; }
-    if (drag && portrait) { panGoal = THREE.MathUtils.clamp(drag.pan + (e.clientX - drag.x) / innerWidth * -1.6, -.55, .75); }
-    $('#tip').style.transform = `translate(${e.clientX + 16}px, ${e.clientY + 18}px)`;
+  const ray = new Raycaster(), ndc = new Vector2(9, 9), hit = new Vector3();
+  let needPick = false, hover = null, drag = null, lastInput = performance.now(), touchy = isMobile;
+  const tip = $('#tip');
+  const setNdc = e => ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  function pick() {
+    ray.setFromCamera(ndc, camera);
+    if (ui.zoom) {
+      const h = ray.intersectObject(mainMesh, false)[0];
+      if (!h) return { kind: 'none' };
+      const L = LAYOUT[ui.layout], px = h.uv.x * L.W, py = (1 - h.uv.y) * L.H;
+      if (ui.btn && px >= ui.btn.x0 && px <= ui.btn.x1 && py >= ui.btn.y0 && py <= ui.btn.y1) return { kind: 'btn' };
+      const row = ui.rows.find(r => px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1);
+      return row ? { kind: 'row', i: row.i } : { kind: 'screen' };
+    }
+    let best = null, bd = Infinity;
+    for (const h of hot) { const p = ray.ray.intersectBox(h.box, hit); if (p) { const d = p.distanceTo(ray.ray.origin); if (d < bd) { bd = d; best = h; } } }
+    return best ? { kind: 'hot', h: best } : { kind: 'none' };
+  }
+  function setHover(r, e) {
+    const key = r.kind === 'hot' ? r.h.id : r.kind === 'row' ? 'row' + r.i : r.kind;
+    canvas.style.cursor = r.kind === 'hot' || r.kind === 'row' || r.kind === 'btn' ? 'pointer' : drag ? 'grabbing' : ui.zoom ? '' : 'grab';
+    if (r.kind === 'row' && r.i !== ui.cursor) setCursor(r.i);
+    const hb = r.kind === 'btn'; if (hb !== ui.hoverBtn) { ui.hoverBtn = hb; drawMain(); }
+    if (key === hover) return; hover = key;
+    tip.hidden = !(r.kind === 'hot' && !touchy);
+    if (r.kind === 'hot') { tip.querySelector('b').textContent = r.h.tip[0]; tip.querySelector('span').textContent = r.h.tip[1]; }
+  }
+  canvas.addEventListener('pointerdown', e => {
+    touchy = e.pointerType !== 'mouse'; lastInput = performance.now(); wake();
+    drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, id: e.pointerId };
+    look.vyaw = look.vpitch = 0;
   });
-  canvas.addEventListener('pointerdown', e => { touchy = e.pointerType !== 'mouse'; drag = { x: e.clientX, pan: panGoal, t: performance.now() }; });
-  canvas.addEventListener('pointerup', e => {
-    const moved = drag && Math.abs(e.clientX - drag.x) > 8; drag = null; if (moved) return;
-    ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-    const i = pickPort(); if (i >= 0) select(i); else if (selected >= 0 && !hitMonitor()) select(-1);
-    else if (selected >= 0 && hitMonitor()) openPost();
+  addEventListener('pointermove', e => {
+    lastInput = performance.now(); wake();
+    if (e.target === canvas) { setNdc(e); needPick = true; tip.style.transform = `translate(${e.clientX + 16}px, ${e.clientY + 18}px)`; }
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 6) { drag.moved = true; canvas.setPointerCapture?.(e.pointerId); canvas.style.cursor = 'grabbing'; tip.hidden = true; }
+    if (!drag.moved || ui.zoom) return;
+    // 끌면 방을 잡아 돌리는 느낌: 오른쪽으로 끌면 시선은 왼쪽으로
+    const k = MathUtils.degToRad(camera.fov) / innerHeight * 1.05;
+    look.yaw = clamp(look.yaw - dx * k, -YAW_MAX, YAW_MAX); look.pitch = clamp(look.pitch + dy * k, PITCH_MIN - PITCH0, PITCH_MAX - PITCH0);
+    const dt = Math.max(8, performance.now() - drag.t) / 1000; drag.t = performance.now();
+    look.vyaw = -dx * k / dt; look.vpitch = dy * k / dt;
+    setGoalHome();
   });
-  canvas.addEventListener('pointerleave', () => { ndc.set(9, 9); lookGoal.x = lookGoal.y = 0; setHover(-1); });
-  // 포트는 화면에서 아주 작으므로, 커서에서 가장 가까운 포트를 고른다 (터치는 더 넓게)
-  let touchy = matchMedia('(pointer: coarse)').matches;
-  const pv = new THREE.Vector3();
-  function pickPort() {
-    if (ndc.x > 2) return -1;
-    const R = touchy ? 30 : 15, sx = (ndc.x + 1) / 2 * innerWidth, sy = (1 - ndc.y) / 2 * innerHeight;
-    let best = -1, bd = R * R;
-    ports.forEach((m, i) => { pv.copy(m.position).project(camera); if (pv.z > 1) return; const dx = (pv.x + 1) / 2 * innerWidth - sx, dy = (1 - pv.y) / 2 * innerHeight - sy, d = dx * dx + dy * dy * 1.6; if (d < bd) { bd = d; best = i; } });
-    return best;
-  }
-  function hitMonitor() { ray.setFromCamera(ndc, camera); return ray.intersectObject(scr.main.mesh, false).length > 0; }
-  function setHover(i) {
-    if (i === hover) return; hover = i; canvas.style.cursor = i >= 0 ? 'pointer' : '';
-    const tip = $('#tip'); tip.hidden = i < 0;
-    if (i >= 0) { tip.querySelector('b').textContent = `No.${posts.length - i}`; tip.querySelector('span').textContent = posts[i].t; }
-    if (selected < 0) drawMain();
-  }
-  function select(i) {
-    selected = i; drawMain();
-    const p = posts[i];
-    if (i >= 0) {
-      Object.assign(goal, { pos: monitorView.pos.clone(), target: monitorView.target.clone() });
-      term.push(`egowa@arch ~ $ cat posts/${String(posts.length - i).padStart(2, '0')}.md`, `# ${p.t}`); drawSide();
-      root.classList.add('reading');
-      $('#post-k').textContent = `No.${posts.length - i} · ${p.d.replace(/\./g, '. ')}.`; $('#post-t').textContent = p.t;
-      $('#post-a').href = href(p);
-    } else { Object.assign(goal, { pos: home.pos.clone(), target: home.target.clone() }); root.classList.remove('reading'); }
-  }
-  function openPost() { if (selected >= 0) location.href = href(posts[selected]); }
-  $('#post-back').addEventListener('click', () => select(-1));
-  $('#post-prev').addEventListener('click', () => select((selected - 1 + posts.length) % posts.length));
-  $('#post-next').addEventListener('click', () => select((selected + 1) % posts.length));
+  addEventListener('pointerup', e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const d = drag; drag = null; canvas.style.cursor = '';
+    if (d.moved) { if (performance.now() - d.t > 80) look.vyaw = look.vpitch = 0; return; }
+    look.vyaw = look.vpitch = 0;
+    if (e.target !== canvas) return;
+    setNdc(e); const r = pick();
+    if (ui.zoom) {
+      if (r.kind === 'row') { if (touchy && ui.armed !== r.i) { ui.armed = r.i; setCursor(r.i); } else openPost(); }   // 터치는 한 번 눌러 고르고, 한 번 더 눌러 연다
+      else if (r.kind === 'btn') openPost();
+      else if (r.kind === 'none') zoomOut();
+    } else if (r.kind === 'hot') r.h.go();
+  });
+  canvas.addEventListener('pointerleave', () => { if (!drag) { ndc.set(9, 9); setHover({ kind: 'none' }); } });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault(); lastInput = performance.now(); wake();
+    if (ui.zoom) { wheelAcc += e.deltaY; const step = e.deltaMode === 1 ? 1 : 50; while (Math.abs(wheelAcc) >= step) { const s = Math.sign(wheelAcc); wheelAcc -= s * step; ui.top = clamp(ui.top + s, 0, Math.max(0, N - visibleRows())); ui.cursor = clamp(ui.cursor, ui.top, ui.top + visibleRows() - 1); } drawMain(); syncBar(); return; }
+    const k = MathUtils.degToRad(camera.fov) / innerHeight * .8;
+    look.yaw = clamp(look.yaw + (e.shiftKey ? e.deltaY : e.deltaX || e.deltaY) * k, -YAW_MAX, YAW_MAX); setGoalHome();
+  }, { passive: false });
+  let wheelAcc = 0;
+
   addEventListener('keydown', e => {
-    if (e.key === 'Escape' && selected >= 0) select(-1);
-    else if (e.key === 'Enter' && selected >= 0 && document.activeElement === document.body) openPost();
-    else if ((e.key === 'ArrowRight' || e.key === 'ArrowDown') && selected >= 0) select((selected + 1) % posts.length);
-    else if ((e.key === 'ArrowLeft' || e.key === 'ArrowUp') && selected >= 0) select((selected - 1 + posts.length) % posts.length);
+    if (root.classList.contains('static') || e.altKey || e.ctrlKey || e.metaKey) return;
+    const inField = document.activeElement && document.activeElement !== document.body && document.activeElement !== canvas;
+    lastInput = performance.now(); wake();
+    const k = e.key;
+    if (ui.zoom) {
+      if (k === 'Escape' || k === 'Backspace') { e.preventDefault(); zoomOut(); }
+      else if (k === 'ArrowDown' || k === 'j') { e.preventDefault(); setCursor(Math.min(N - 1, ui.cursor + 1)); }
+      else if (k === 'ArrowUp' || k === 'k') { e.preventDefault(); setCursor(Math.max(0, ui.cursor - 1)); }
+      else if (k === 'PageDown') { e.preventDefault(); setCursor(Math.min(N - 1, ui.cursor + visibleRows())); }
+      else if (k === 'PageUp') { e.preventDefault(); setCursor(Math.max(0, ui.cursor - visibleRows())); }
+      else if (k === 'Home') { e.preventDefault(); setCursor(0); }
+      else if (k === 'End') { e.preventDefault(); setCursor(N - 1); }
+      else if ((k === 'Enter' || k === ' ') && !inField) { e.preventDefault(); openPost(); }
+      return;
+    }
+    if (inField) return;
+    if (k === 'Enter' || k === ' ' || k === 'ArrowDown') { e.preventDefault(); zoomIn(); }
+    else if (k === 'ArrowLeft' || k === 'a') { look.yaw = clamp(look.yaw - .35, -YAW_MAX, YAW_MAX); setGoalHome(); }
+    else if (k === 'ArrowRight' || k === 'd') { look.yaw = clamp(look.yaw + .35, -YAW_MAX, YAW_MAX); setGoalHome(); }
   });
-  // 키보드·화면낭독기용 숨은 목록: 초점을 받으면 그 포트를 고른다
-  document.querySelectorAll('#index a[data-i]').forEach(a => a.addEventListener('focus', () => select(+a.dataset.i)));
+
+  /* ───────── 고르기, 줌, 열기 ───────── */
+  let prefetchTimer = 0; const prefetched = new Set();
+  function setCursor(i) {
+    if (!N) return;
+    ui.cursor = clamp(i, 0, N - 1); keepInView(); drawMain(); syncBar();
+    term.push(`egowa@arch ~ $ cat posts/${String(N - ui.cursor).padStart(2, '0')}.md`, `# ${posts[ui.cursor].t}`); sideDirty = true;
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => { const u = href(posts[ui.cursor]); if (prefetched.has(u)) return; prefetched.add(u); const l = document.createElement('link'); l.rel = 'prefetch'; l.href = u; document.head.appendChild(l); }, 250);
+  }
+  function syncBar() {
+    if (!N) return;
+    const p = posts[ui.cursor];
+    $('#post-k').textContent = `No.${N - ui.cursor}`; $('#post-t').textContent = p.t; $('#post-a').href = href(p);
+  }
+  function zoomIn() {
+    if (ui.zoom) return;
+    ui.zoom = true; ui.armed = -1; root.classList.add('reading'); setGoalMonitor(); keepInView(); drawMain(); syncBar(); setHover({ kind: 'none' });
+    tip.hidden = true;
+  }
+  function zoomOut() {
+    if (!ui.zoom) return;
+    ui.zoom = false; root.classList.remove('reading'); setGoalHome(); drawMain(); hover = null;
+  }
+  let leaving = false;
+  function leave(url) {
+    if (!url || leaving) return; leaving = true;
+    const t0 = performance.now(), from = finalMat.uniforms.fade.value;
+    fadeTo = { t0, from, to: 1, dur: reduce ? 1 : 320, then: () => { location.href = url; } };
+    // 화면 속으로 조금 더 들어간다
+    if (ui.zoom) goal.pos.addScaledVector(mNormal, -Math.min(.18, goal.pos.distanceTo(mCenter) * .45)), goal.fov = monitorView.fov * .9;
+    wake();
+  }
+  function openPost() { if (N) leave(href(posts[ui.cursor])); }
+  let fadeTo = null;
+  // 뒤로 가기로 돌아왔을 때(bfcache) 어두운 막을 걷고 모니터 앞에서 다시 시작
+  addEventListener('pageshow', e => { if (!e.persisted) return; leaving = false; fadeTo = null; finalMat.uniforms.fade.value = 0; if (ui.zoom) { setGoalMonitor(); cur.pos.copy(goal.pos); cur.fov = goal.fov; } wake(); });
+  $('#post-back').addEventListener('click', () => zoomOut());
+  $('#post-prev').addEventListener('click', () => setCursor(ui.cursor - 1));
+  $('#post-next').addEventListener('click', () => setCursor(ui.cursor + 1));
+  $('#post-a').addEventListener('click', e => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault(); openPost(); });
+  $('#hint-open')?.addEventListener('click', () => zoomIn());
+  // 키보드·화면낭독기용 숨은 목록: 초점을 받으면 모니터로 다가가 그 글을 고른다
+  document.querySelectorAll('#index a[data-i]').forEach(a => a.addEventListener('focus', () => { zoomIn(); setCursor(+a.dataset.i); }));
 
   /* ───────── 루프 ───────── */
   root.classList.remove('loading'); root.classList.add('ready');
-  let last = performance.now(), ledT = 0;
-  const tmpT = new THREE.Vector3();
+  drawMain(); drawSide(); syncBar(); resize();
+  cur.pos.copy(goal.pos); cur.yaw = goal.yaw; cur.pitch = goal.pitch; cur.fov = goal.fov;
+  document.fonts.ready.then(() => { drawMain(); drawSide(); });
+  const frustum = new Frustum(), pm = new Matrix4(), dir = new Vector3(), tgt = new Vector3();
+  function wake() { if (running && !raf) raf = requestAnimationFrame(frame); }
   function frame(now) {
-    const dt = Math.min(.05, (now - last) / 1000); last = now;
-    const k = 1 - Math.exp(-dt * (reduce ? 20 : 3.2));
-    cur.pos.lerp(goal.pos, k); cur.target.lerp(goal.target, k);
-    look.x += (lookGoal.x - look.x) * (1 - Math.exp(-dt * 2.5)); look.y += (lookGoal.y - look.y) * (1 - Math.exp(-dt * 2.5));
-    pan += (panGoal - pan) * (1 - Math.exp(-dt * 6));
-    const sway = selected < 0 ? 1 : .25;
-    camera.position.copy(cur.pos).add(new THREE.Vector3(look.x * .06 * sway, look.y * .03 * sway, 0));
-    tmpT.copy(cur.target).add(new THREE.Vector3(look.x * .05 * sway + (portrait && selected < 0 ? pan : 0), look.y * .03 * sway, 0));
-    camera.lookAt(tmpT);
-    // 포트 위 마우스
-    if (ndc.x < 2) setHover(pickPort());
-    ports.forEach((p, i) => { const r = p.userData.ring.material; const want = i === hover ? .9 : i === selected ? .6 : 0; r.opacity += (want - r.opacity) * .2; });
-    ledT -= dt; if (ledT < 0) { ledT = .06; leds.forEach((l, i) => { l.material.opacity = Math.random() < (i === selected ? .5 : .82) ? 1 : .15; }); }
-    tickTerm(dt);
-    glassMat.uniforms.time.value = now / 1000;
-    // 1) 유리 없이 장면을 그려 두고 2) 유리가 그 장면을 굴절해 비춘다
-    glass.forEach(g => g.visible = false); renderer.setRenderTarget(rt); renderer.render(scene, camera);
-    glass.forEach(g => g.visible = true); renderer.setRenderTarget(null);
-    grade.uniforms.time.value = reduce ? 0 : now / 1000; composer.render(dt);
-    requestAnimationFrame(frame);
+    raf = 0; if (!running) return;
+    const dtMs = now - last, dt = Math.min(.05, dtMs / 1000); last = now;
+    // 가만히 있으면(4초) 30fps로 쉰다
+    const idle = now - lastInput > 4000 && !drag && !fadeTo && Math.abs(goal.yaw - cur.yaw) < 1e-3 && cur.pos.distanceToSquared(goal.pos) < 1e-6;
+    if (idle && (skip = !skip)) { raf = requestAnimationFrame(frame); return; }
+    if (!idle) adapt(now, dtMs);
+    // 손을 뗀 뒤 살짝 미끄러지는 관성
+    if (!drag && (Math.abs(look.vyaw) > 1e-3 || Math.abs(look.vpitch) > 1e-3) && !ui.zoom) {
+      look.yaw = clamp(look.yaw + look.vyaw * dt, -YAW_MAX, YAW_MAX); look.pitch = clamp(look.pitch + look.vpitch * dt, PITCH_MIN - PITCH0, PITCH_MAX - PITCH0);
+      const f = Math.exp(-dt * 5); look.vyaw *= f; look.vpitch *= f; setGoalHome();
+    }
+    const kPos = 1 - Math.exp(-dt * (reduce ? 30 : ui.zoom || leaving ? 3.6 : 4.2)), kRot = 1 - Math.exp(-dt * (reduce ? 30 : drag ? 18 : 6));
+    cur.pos.lerp(goal.pos, kPos); cur.yaw += (goal.yaw - cur.yaw) * kRot; cur.pitch += (goal.pitch - cur.pitch) * kRot; cur.fov += (goal.fov - cur.fov) * kPos;
+    camera.position.copy(cur.pos); camera.lookAt(tgt.copy(cur.pos).add(dirOf(cur.yaw, cur.pitch, dir)));
+    if (Math.abs(camera.fov - cur.fov) > 1e-3) { camera.fov = cur.fov; camera.updateProjectionMatrix(); }
+    camera.updateMatrixWorld();
+    // 마우스가 움직였거나 카메라가 움직이는 동안에만 무엇을 가리키는지 다시 본다 (키보드로 고른 줄을 마우스 위치가 덮어쓰지 않게)
+    const camMoving = cur.pos.distanceToSquared(goal.pos) > 1e-6 || Math.abs(goal.yaw - cur.yaw) > 1e-3;
+    if (ndc.x < 2 && !drag && (needPick || (camMoving && !ui.zoom))) { needPick = false; setHover(pick()); }
+    // 눈에 보이는 것만 갱신
+    frustum.setFromProjectionMatrix(pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const glassOn = frustum.intersectsBox(glassBox), sideOn = frustum.intersectsObject(sideMesh);
+    ledT -= dt; if (ledT < 0) { ledT = .07; const a = ledCol.array; ledBase.forEach((c, i) => { const on = Math.random() < (i === (ui.zoom ? 14 - (ui.cursor % 15) : -1) ? .45 : .82) ? 1 : .12; a[i * 3] = c[0] * on; a[i * 3 + 1] = c[1] * on; a[i * 3 + 2] = c[2] * on; }); ledCol.needsUpdate = true; }
+    tickTerm(dt, sideOn); if (sideOn && sideDirty) { sideDirty = false; drawSide(); }
+    minuteT -= dt; if (minuteT < 0) { minuteT = 15; drawMain(); }
+    if (fadeTo) { const t = Math.min(1, (now - fadeTo.t0) / fadeTo.dur); finalMat.uniforms.fade.value = fadeTo.from + (fadeTo.to - fadeTo.from) * t * t; if (t >= 1) { const f = fadeTo; fadeTo = null; f.then(); } }
+    // 1) 유리가 보이면 바깥만 반 해상도로  2) 장면  3) 번짐  4) 합성
+    glass.forEach(g => g.visible = glassOn);
+    if (glassOn) { camera.layers.set(1); renderer.setRenderTarget(rtOut); renderer.render(scene, camera); camera.layers.set(0); glassMat.uniforms.time.value = now / 1000; }
+    renderer.setRenderTarget(rtScene); renderer.render(scene, camera);
+    brightMat.uniforms.t.value = rtScene.texture; brightMat.uniforms.texel.value.set(1 / rtScene.width, 1 / rtScene.height); pass(brightMat, rtA);
+    blurMat.uniforms.t.value = rtA.texture; blurMat.uniforms.dir.value.set(1 / rtA.width, 0); pass(blurMat, rtB);
+    blurMat.uniforms.t.value = rtB.texture; blurMat.uniforms.dir.value.set(0, 1 / rtA.height); pass(blurMat, rtA);
+    downMat.uniforms.t.value = rtA.texture; downMat.uniforms.texel.value.set(1 / rtA.width, 1 / rtA.height); pass(downMat, rtC);
+    blurMat.uniforms.t.value = rtC.texture; blurMat.uniforms.dir.value.set(1.5 / rtC.width, 0); pass(blurMat, rtD);
+    blurMat.uniforms.t.value = rtD.texture; blurMat.uniforms.dir.value.set(0, 1.5 / rtC.height); pass(blurMat, rtC);
+    finalMat.uniforms.time.value = reduce ? 0 : now / 1000; pass(finalMat, null);
+    raf = requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
-  window.__room = { select, camera, meta, pick: (x, y) => { ndc.set(x / innerWidth * 2 - 1, -(y / innerHeight) * 2 + 1); return pickPort(); } };
+  const api = {
+    pause() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; },
+    resume() { if (running) return; running = true; last = performance.now(); lastInput = last; resize(); wake(); },
+    // 확인용
+    renderer, camera, ui, zoomIn, zoomOut, setCursor, look, setLook(y, p = 0) { look.yaw = y; look.pitch = p; setGoalHome(); cur.yaw = goal.yaw; cur.pitch = goal.pitch; wake(); },
+    get pr() { return pr; }
+  };
+  window.__room = api;
+  api.resume();
+  return api;
 }
