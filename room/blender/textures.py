@@ -1,229 +1,378 @@
-# 방에 쓰는 이미지 텍스처를 만든다 (모니터 화면, 장비 전면, 창밖 도시)
-import os as _os
+# 서재에 쓰는 이미지 텍스처를 만든다: 모니터 화면, 랙 장비 앞면, 창밖 비 오는 밤거리, 식물 도판 액자, 포스트잇, 페르시아 러그, 빗방울.
+# 실행: python textures.py            (전부)
+#       python textures.py drops      (렌더용 창 물방울만)
+# 글꼴은 아래 FONT_DIRS에서 찾는다 (Windows 글꼴 폴더, 리눅스 /usr/share/fonts, 이 폴더의 fonts/). 없으면 PIL 기본 글꼴.
+import os as _os, sys, re, glob, math, random
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
 HERE = _os.path.dirname(_os.path.abspath(__file__)) + '/'
-import json, math, random
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
-
 T = HERE + 'tex/'
-FONT = _os.environ.get('PRETENDARD_DIR', HERE + 'fonts') + '/Pretendard-%s.otf'
-MONO = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'
-MONOB = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf'
-f = lambda w, s: ImageFont.truetype(FONT % w, s)
-m = lambda s, b=False: ImageFont.truetype(MONOB if b else MONO, s)
-posts = json.load(open(_os.environ['POSTS_JSON'])) if 'POSTS_JSON' in _os.environ else []
+_os.makedirs(T, exist_ok=True)
 rnd = random.Random(7)
 
-# ── 메인 모니터: 블로그 화면을 Hyprland 창 안에 ──
+FONT_DIRS = [HERE + 'fonts', 'C:/Windows/Fonts', _os.path.expanduser('~/AppData/Local/Microsoft/Windows/Fonts'), '/usr/share/fonts', '/usr/local/share/fonts', _os.path.expanduser('~/.fonts')]
+_cache = {}
+def font(cands, size):
+    """후보 파일 이름(대소문자 무시) 중 처음 찾은 글꼴."""
+    key = (tuple(cands), size)
+    if key in _cache: return _cache[key]
+    for c in cands:
+        for d in FONT_DIRS:
+            for p in glob.glob(d + '/**/*', recursive=True) if d.startswith('/usr') else glob.glob(d + '/*'):
+                if _os.path.basename(p).lower() == c.lower():
+                    _cache[key] = ImageFont.truetype(p, size); return _cache[key]
+    _cache[key] = ImageFont.load_default(size); return _cache[key]
+MONO = lambda s, b=False: font(['JetBrainsMonoNerdFont-Bold.ttf' if b else 'JetBrainsMonoNerdFont-Regular.ttf', 'JetBrainsMono-Bold.ttf' if b else 'JetBrainsMono-Regular.ttf', 'consolab.ttf' if b else 'consola.ttf', 'DejaVuSansMono-Bold.ttf' if b else 'DejaVuSansMono.ttf'], s)
+SANS_KO = lambda s, b=False: font(['Pretendard-SemiBold.otf' if b else 'Pretendard-Medium.otf', 'malgunbd.ttf' if b else 'malgun.ttf', 'NotoSansCJK-Bold.ttc' if b else 'NotoSansCJK-Regular.ttc'], s)
+SERIF_I = lambda s: font(['georgiai.ttf', 'GARAIT.TTF', 'timesi.ttf', 'DejaVuSerif-Italic.ttf'], s)
+SERIF = lambda s: font(['GARA.TTF', 'georgia.ttf', 'times.ttf', 'DejaVuSerif.ttf'], s)
+HAND = lambda s: font(['Inkfree.ttf', 'segoepr.ttf', 'DejaVuSans.ttf'], s)
+
+def posts():
+    """글 제목·날짜를 content/posts 에서 읽는다 (최신 먼저)."""
+    out = []
+    for p in glob.glob(HERE + '../../content/posts/*/index.md'):
+        t = open(p, encoding='utf-8').read()
+        m = re.search(r'^title\s*[:=]\s*["\']?(.+?)["\']?\s*$', t, re.M); d = re.search(r'^date\s*[:=]\s*["\']?(\d{4}-\d{2}-\d{2})', t, re.M)
+        if m and d and not re.search(r'^draft\s*[:=]\s*true', t, re.M): out.append((d.group(1), m.group(1)))
+    return sorted(out, reverse=True)
+
+# ── 가운데 모니터: 블로그 글 목록 (웹에서는 실시간 캔버스가 덮는다. 렌더·굽기용) ──
 def main_screen():
     W, H = 2560, 1440
-    im = Image.new('RGB', (W, H), (18, 20, 26))
-    # 배경화면: 짙은 남색 그라데이션
-    for y in range(H):
-        t = y / H
-        ImageDraw.Draw(im).line([(0, y), (W, y)], fill=(int(20 + 18 * t), int(24 + 10 * t), int(38 + 14 * t)))
-    d = ImageDraw.Draw(im)
-    # 상단 바 (waybar 느낌)
-    d.rectangle([0, 0, W, 44], fill=(14, 15, 19))
-    d.text((24, 10), '1  2  3  4', font=m(22), fill=(140, 150, 170))
-    d.text((W - 300, 10), '02:14   ▮▮▮ 84%', font=m(22), fill=(170, 180, 200))
-    # 브라우저 창
-    # 브라우저 안 페이지: 웹에서 실제로 그리는 글 목록 화면을 찍어 둔 그림이 있으면 쓰고, 없으면 비슷한 밝기의 대강 그림
-    if _os.path.exists(T + 'screen_main_raw.png'): page = Image.open(T + 'screen_main_raw.png').convert('RGB').resize((1640, 923))
-    else:
-        page = Image.new('RGB', (1640, 923), (19, 20, 22)); pd = ImageDraw.Draw(page)
-        pd.rectangle([0, 0, 1640, 60], fill=(28, 29, 33))
-        for i in range(13):
-            y = 150 + i * 56; pd.rectangle([120, y, 120 + rnd.randint(380, 760), y + 18], fill=(150, 152, 158) if i else (230, 230, 232))
-            pd.rectangle([1050, y, 1050 + rnd.randint(200, 420), y + 14], fill=(90, 92, 98))
-    x0, y0 = 70, 84
-    d.rounded_rectangle([x0 - 3, y0 - 3, x0 + 1640 + 3, y0 + 923 + 3], 14, outline=(122, 162, 255), width=3)
-    im.paste(page, (x0, y0))
-    # 터미널 창 (오른쪽)
-    tx, ty, tw, th = 1760, 84, 730, 1290
-    d.rounded_rectangle([tx - 3, ty - 3, tx + tw + 3, ty + th + 3], 14, outline=(70, 74, 86), width=3)
-    d.rectangle([tx, ty, tx + tw, ty + th], fill=(16, 17, 21))
-    lines = [('egowa@arch', (122, 162, 255)), ('$ ssh pve', (220, 220, 230)), ('Linux pve 6.8.12-4-pve', (150, 150, 160)), ('', 0),
-             ('root@pve:~# qm list', (220, 220, 230)), (' VMID NAME        STATUS', (150, 150, 160)), (' 100  ubuntu-mc   running', (125, 220, 140)),
-             (' 101  docker      running', (125, 220, 140)), (' 102  nixos-lab   stopped', (200, 120, 120)), ('', 0),
-             ('root@pve:~# docker ps --format', (220, 220, 230)), (' adguardhome   Up 12 days', (125, 220, 140)), (' headscale     Up 12 days', (125, 220, 140)),
-             (' jellyfin      Up 3 days', (125, 220, 140)), (' authentik     Up 12 days', (125, 220, 140)), ('', 0),
-             ('root@pve:~# tailscale status', (220, 220, 230)), (' 100.64.0.1  pve       linux  -', (150, 150, 160)),
-             (' 100.64.0.2  arch      linux  -', (150, 150, 160)), (' 100.64.0.3  ipad      iOS    idle', (150, 150, 160)), ('', 0), ('root@pve:~# ▌', (220, 220, 230))]
-    yy = ty + 24
-    for t, c in lines:
-        if c: d.text((tx + 26, yy), t, font=m(26), fill=c)
-        yy += 40
-    # 아래쪽 작은 창: 시스템 사용량 막대
-    bx, by = 70, 1050
-    d.rounded_rectangle([bx - 3, by - 3, bx + 1640 + 3, by + 324 + 3], 14, outline=(70, 74, 86), width=3)
-    d.rectangle([bx, by, bx + 1640, by + 324], fill=(16, 17, 21))
-    for i in range(8):
-        v = rnd.uniform(.15, .85)
-        d.text((bx + 26, by + 26 + i * 36), f'cpu{i}', font=m(22), fill=(150, 150, 160))
-        d.rectangle([bx + 120, by + 32 + i * 36, bx + 120 + int(700 * v), by + 50 + i * 36], fill=(125, 220, 140) if v < .7 else (240, 190, 90))
-    d.text((bx + 900, by + 26), 'mem  11.2G / 32G', font=m(24), fill=(200, 200, 210))
-    d.text((bx + 900, by + 70), 'net  ▲ 1.2M  ▼ 18.4M', font=m(24), fill=(200, 200, 210))
+    im = Image.new('RGB', (W, H), (18, 20, 30)); d = ImageDraw.Draw(im)
+    for y in range(H): d.line([(0, y), (W, y)], fill=(int(20 + 14 * y / H), int(24 + 10 * y / H), int(38 + 20 * y / H)))
+    d.rectangle([0, 0, W, 48], fill=(13, 14, 18)); d.text((30, 24), '1  2  3', font=MONO(24), fill=(122, 162, 255), anchor='lm')
+    d.text((W - 30, 24), '02:14', font=MONO(24), fill=(166, 173, 189), anchor='rm')
+    bx, by, bw, bh = 54, 80, W - 108, H - 120
+    d.rounded_rectangle([bx, by, bx + bw, by + bh], 16, fill=(18, 19, 22), outline=(122, 162, 255), width=3)
+    d.rectangle([bx + 2, by + 2, bx + bw - 2, by + 70], fill=(26, 27, 31))
+    d.rounded_rectangle([bx + 150, by + 16, bx + bw - 150, by + 56], 20, fill=(38, 40, 45)); d.text((bx + 180, by + 36), 'egowa.github.io/posts/', font=SANS_KO(22), fill=(154, 156, 162), anchor='lm')
+    lx = bx + 90; y = by + 160
+    d.text((lx, y), '글', font=SANS_KO(46, True), fill=(236, 236, 238)); d.text((lx + 70, y + 12), f'{len(posts())}편 · 최신 글이 위', font=SANS_KO(26), fill=(125, 128, 136))
+    y += 110
+    for i, (dt, t) in enumerate(posts()[:12]):
+        if i == 0: d.rounded_rectangle([lx - 24, y - 12, lx + 1270, y + 58], 12, fill=(38, 42, 56))
+        d.text((lx + 30, y + 22), f'{len(posts()) - i:02d}', font=MONO(24), fill=(159, 184, 255) if i == 0 else (98, 101, 108), anchor='rm')
+        d.text((lx + 70, y + 22), t[:44], font=SANS_KO(32, i == 0), fill=(255, 255, 255) if i == 0 else (207, 208, 212), anchor='lm')
+        d.text((lx + 1250, y + 22), dt.replace('-', '. ') + '.', font=SANS_KO(24), fill=(111, 113, 120), anchor='rm')
+        y += 80
+    px = lx + 1400
+    d.line([(px - 60, by + 140), (px - 60, by + bh - 140)], fill=(38, 40, 46), width=2)
+    if posts():
+        d.text((px, by + 170), f'No.{len(posts())}  ·  {posts()[0][0]}', font=SANS_KO(26, True), fill=(122, 162, 255))
+        d.text((px, by + 230), posts()[0][1][:18], font=SANS_KO(52, True), fill=(244, 244, 245))
+        for k in range(8): d.rectangle([px, by + 360 + k * 48, px + rnd.randint(600, 900), by + 380 + k * 48], fill=(70, 72, 78))
+        d.rounded_rectangle([px, by + bh - 240, px + 260, by + bh - 164], 38, fill=(122, 162, 255)); d.text((px + 130, by + bh - 202), '글 읽기  ↵', font=SANS_KO(30, True), fill=(13, 16, 32), anchor='mm')
     im.save(T + 'screen_main.png')
 
-# ── 세로 모니터: 터미널 두 개 (nvim + 로그) ──
-def side_screen():
-    W, H = 1080, 1920
-    im = Image.new('RGB', (W, H), (14, 15, 19)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle([20, 60, W - 20, 1120], 14, outline=(122, 162, 255), width=3)
-    code = ['{ config, pkgs, ... }:', '{', '  services.tailscale = {', '    enable = true;', '    useRoutingFeatures = "both";',
-            '  };', '', '  sops.secrets."headscale/key" = {', '    sopsFile = ./secrets.yaml;', '  };', '', '  home-manager.users.egowa = {',
-            '    programs.git.enable = true;', '    programs.tmux.enable = true;', '  };', '}']
-    for i, t in enumerate(code):
-        d.text((50, 90 + i * 42), f'{i + 1:>3} ', font=m(26), fill=(90, 96, 110))
-        col = (190, 160, 255) if '=' in t else (220, 220, 230)
-        d.text((130, 90 + i * 42), t, font=m(26), fill=col)
-    d.rectangle([20, 1080, W - 20, 1118], fill=(122, 162, 255)); d.text((40, 1084), ' NORMAL  configuration.nix', font=m(24, True), fill=(14, 15, 19))
-    d.rounded_rectangle([20, 1150, W - 20, H - 30], 14, outline=(70, 74, 86), width=3)
-    for i in range(16):
-        t = f'Dec 11 02:{10 + i // 3:02d}  adguard: query {rnd.choice(["github.com", "nixos.org", "tailscale.com", "jellyfin.local"])} A'
-        d.text((44, 1176 + i * 42), t, font=m(22), fill=(150, 156, 168) if i % 4 else (125, 220, 140))
-    im.save(T + 'screen_side.png')
+# ── 코드 편집기 화면 (왼쪽·오른쪽 모니터, 노트북) ──
+KW = ('let', 'in', 'with', 'import', 'from', 'def', 'return', 'const', 'function', 'if', 'else', 'for', 'async', 'await', 'enable', 'true', 'false')
+def code_lines(d, x, y, lines, size, lh, numbers=True):
+    f = MONO(size)
+    for i, t in enumerate(lines):
+        if numbers: d.text((x, y + i * lh), f'{i + 1:>3}', font=f, fill=(78, 84, 98))
+        xx = x + (size * 3 if numbers else 0)
+        for tok in re.split(r'(\s+|[{}();=.,:"\[\]])', t):
+            if not tok: continue
+            col = (220, 222, 230)
+            if tok.strip() in KW: col = (198, 160, 255)
+            elif tok.startswith('"') or tok.endswith('"'): col = (163, 214, 140)
+            elif re.fullmatch(r'[0-9.]+', tok.strip() or 'x'): col = (247, 168, 108)
+            elif tok in '{}()[];=.,:': col = (137, 221, 255)
+            elif tok.strip().startswith('#') or tok.strip().startswith('//'): col = (110, 118, 135)
+            d.text((xx, y + i * lh), tok, font=f, fill=col)
+            xx += d.textlength(tok, font=f)
 
-# ── 패치 패널 1U (16포트, 15개가 글) ──
-def patch_panel():
-    W, H = 2400, 240
-    im = Image.new('RGB', (W, H), (34, 35, 38)); d = ImageDraw.Draw(im)
-    for x in range(0, W, 3): d.line([(x, 0), (x, H)], fill=(36 + (x * 7) % 5, 37, 40))  # 헤어라인 금속
-    d.rectangle([0, 0, 70, H], fill=(28, 29, 31)); d.rectangle([W - 70, 0, W, H], fill=(28, 29, 31))
-    for sx in (35, W - 35):
-        d.ellipse([sx - 14, H / 2 - 14, sx + 14, H / 2 + 14], fill=(70, 72, 76))
-    n = 16; pw = (W - 260) / n
-    for i in range(n):
-        cx = 130 + pw * (i + .5)
-        d.rectangle([cx - 46, 40, cx + 46, 70], fill=(235, 235, 230))  # 라벨
-        lab = f'{15 - i:02d}' if i < 15 else '--'
-        d.text((cx, 55), lab, font=m(26, True), fill=(30, 30, 30), anchor='mm')
-        d.rounded_rectangle([cx - 40, 92, cx + 40, 176], 6, fill=(10, 10, 11))  # 포트 구멍
-        d.rectangle([cx - 30, 160, cx + 30, 176], fill=(4, 4, 5))
-        d.text((cx, 205), str(i + 1), font=m(20), fill=(150, 150, 150), anchor='mm')
-    im.save(T + 'patch_panel.png')
+def editor(name, W, H, files, lines, side=None, status='NORMAL'):
+    im = Image.new('RGB', (W, H), (16, 17, 22)); d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, W, 38], fill=(11, 12, 15))
+    x = 12
+    for i, f in enumerate(files):
+        tw = d.textlength(f, font=MONO(20)) + 40
+        d.rectangle([x, 4, x + tw, 38], fill=(28, 30, 38) if i == 0 else (17, 18, 22)); d.text((x + 20, 21), f, font=MONO(20), fill=(220, 222, 230) if i == 0 else (120, 125, 140), anchor='lm'); x += tw + 4
+    split = W * .62 if side else W
+    code_lines(d, 20, 60, lines, 24, 36)
+    if side:
+        d.line([(split, 40), (split, H - 40)], fill=(40, 42, 52), width=2)
+        for i, (t, c) in enumerate(side): d.text((split + 24, 60 + i * 34), t, font=MONO(21), fill=c)
+    d.rectangle([0, H - 40, W, H], fill=(122, 162, 255)); d.text((16, H - 20), f' {status}  {files[0]}', font=MONO(20, True), fill=(14, 15, 19), anchor='lm')
+    d.text((W - 16, H - 20), 'utf-8  ln 12, col 8 ', font=MONO(20, True), fill=(14, 15, 19), anchor='rm')
+    im.save(T + name + '.png')
 
-# ── 스위치 1U (16포트 + LED 마스크) ──
-def switch():
-    W, H = 2400, 240
-    im = Image.new('RGB', (W, H), (22, 23, 26)); em = Image.new('RGB', (W, H), (0, 0, 0))
+def screens():
+    editor('screen_side', 1920, 1080, ['flake.nix', 'home.nix', 'hosts/pve.nix'],
+           ['{', '  description = "egowa homelab";', '', '  inputs = {', '    nixpkgs.url = "github:nixos/nixpkgs";', '    home-manager.url = "github:nix-community/home-manager";',
+            '    sops-nix.url = "github:Mic92/sops-nix";', '  };', '', '  outputs = { self, nixpkgs, ... }@inputs: {', '    nixosConfigurations.pve = nixpkgs.lib.nixosSystem {',
+            '      system = "x86_64-linux";', '      modules = [', '        ./hosts/pve.nix', '        inputs.sops-nix.nixosModules.sops', '      ];', '    };', '  };', '}', '', '# TODO: headscale ACL', ''],
+           side=[('$ nix flake check', (220, 222, 230)), ('evaluating...', (130, 136, 150)), ('  checks.x86_64-linux', (130, 136, 150)), ('  ok', (125, 220, 140)), ('', 0),
+                 ('$ git status', (220, 222, 230)), ('On branch main', (130, 136, 150)), ('  modified: hosts/pve.nix', (240, 190, 90)), ('', 0),
+                 ('$ tailscale status', (220, 222, 230)), ('100.64.0.1  pve    linux', (130, 136, 150)), ('100.64.0.2  arch   linux', (130, 136, 150)), ('100.64.0.4  study  linux', (130, 136, 150))])
+    editor('screen_right', 1920, 1080, ['main.js', 'room.css'],
+           ['import { WebGLRenderer, Scene } from "three";', '', '// study room: load the baked light', 'const scene = new Scene();', 'const loader = new GLTFLoader();',
+            '', 'async function boot() {', '  const meta = await (await fetch("scene.json")).json();', '  const room = await loader.loadAsync("room.glb");', '  room.scene.traverse(o => {',
+            '    if (!o.isMesh) return;', '    o.material = baked[o.name];', '  });', '  scene.add(room.scene);', '}', '', 'function frame(now) {', '  renderer.render(scene, camera);',
+            '  requestAnimationFrame(frame);', '}', ''])
+    im = Image.new('RGB', (1280, 800), (14, 15, 19)); d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, 1280, 30], fill=(30, 31, 36)); d.text((640, 15), 'egowa@study: ~', font=MONO(18), fill=(170, 175, 190), anchor='mm')
+    log = ['$ hugo server -D', 'Start building sites …', '                   | KO', '-------------------+-----', '  Pages            |  58', '  Static files     |  14',
+           'Built in 412 ms', 'Web Server is available at //localhost:1313/', '', '$ ▌']
+    for i, t in enumerate(log): d.text((24, 50 + i * 34), t, font=MONO(22), fill=(125, 220, 140) if 'Built' in t else (210, 212, 220))
+    im.save(T + 'screen_laptop.png')
+
+# ── 랙 장비 앞면 다섯 단 (아래부터 0~4). LED는 웹에서 깜빡이므로 여기서는 어둡게 ──
+def rack_units():
+    W, RH = 2048, 384; H = RH * 5
+    im = Image.new('RGB', (W, H), (20, 21, 24)); em = Image.new('RGB', (W, H), (0, 0, 0))
     d, e = ImageDraw.Draw(im), ImageDraw.Draw(em)
-    d.text((110, 120), 'GS316', font=m(34, True), fill=(200, 200, 205), anchor='lm')
-    d.text((110, 165), '16-port gigabit', font=m(20), fill=(130, 130, 135), anchor='lm')
-    n = 16; x0 = 520; pw = (W - x0 - 120) / n
-    for i in range(n):
-        cx = x0 + pw * (i + .5)
-        d.rounded_rectangle([cx - 46, 96, cx + 46, 190], 6, fill=(8, 8, 9))
-        on = i < 15 or rnd.random() < .5
-        if on:
-            e.rectangle([cx - 40, 60, cx - 20, 74], fill=(90, 255, 120))
-            e.rectangle([cx + 20, 60, cx + 40, 74], fill=(255, 190, 60) if rnd.random() < .7 else (0, 0, 0))
-        d.rectangle([cx - 40, 60, cx - 20, 74], fill=(40, 60, 40)); d.rectangle([cx + 20, 60, cx + 40, 74], fill=(60, 50, 30))
-    e.ellipse([60, 108, 80, 128], fill=(90, 160, 255)); d.ellipse([60, 108, 80, 128], fill=(30, 40, 60))
-    im.save(T + 'switch.png'); em.save(T + 'switch_em.png')
+    for i in range(5):
+        y0 = H - (i + 1) * RH
+        base = [(34, 35, 39), (28, 29, 33), (36, 37, 41), (30, 31, 35), (26, 27, 30)][i]
+        d.rectangle([0, y0, W, y0 + RH], fill=base)
+        for y in range(y0, y0 + RH, 4): d.line([(0, y), (W, y)], fill=tuple(c + (y * 3) % 3 for c in base))
+        d.rectangle([0, y0, 60, y0 + RH], fill=(18, 18, 20)); d.rectangle([W - 60, y0, W, y0 + RH], fill=(18, 18, 20))
+        for sx in (30, W - 30):
+            for sy in (y0 + 70, y0 + RH - 70): d.ellipse([sx - 12, sy - 12, sx + 12, sy + 12], fill=(60, 62, 66))
+        if i in (1, 3):     # 서버: 드라이브 베이 4칸 + 통풍 구멍
+            for k in range(4):
+                x = 110 + k * 260; d.rounded_rectangle([x, y0 + 60, x + 230, y0 + RH - 60], 10, fill=(22, 23, 26), outline=(70, 72, 78), width=3)
+                d.rectangle([x + 20, y0 + 90, x + 200, y0 + 110], fill=(55, 57, 62))
+            for gx in range(1180, 1560, 22):
+                for gy in range(y0 + 80, y0 + RH - 80, 22): d.ellipse([gx, gy, gx + 12, gy + 12], fill=(10, 10, 11))
+            d.text((1180, y0 + RH - 50), ['', 'pve-01', '', 'pve-02'][i], font=MONO(34, True), fill=(180, 182, 190), anchor='lm')
+        elif i == 2:       # 스위치: 포트 16개
+            d.text((110, y0 + RH / 2), 'GS316', font=MONO(44, True), fill=(200, 200, 205), anchor='lm')
+            for k in range(16):
+                x = 420 + k * 70; d.rectangle([x, y0 + 150, x + 56, y0 + 230], fill=(6, 6, 7))
+                if k < 12: d.rectangle([x + 4, y0 + 230, x + 52, y0 + 300], fill=(30, 60, 160) if k % 3 else (30, 30, 34))
+        elif i == 0:       # UPS
+            d.rounded_rectangle([110, y0 + 70, 700, y0 + RH - 70], 14, fill=(14, 15, 17)); d.text((140, y0 + RH / 2), 'UPS 1500', font=MONO(40, True), fill=(160, 165, 175), anchor='lm')
+            d.rectangle([760, y0 + 120, 1100, y0 + RH - 120], fill=(10, 30, 40)); e.rectangle([770, y0 + 130, 1090, y0 + RH - 130], fill=(20, 90, 120))
+        else:              # 패치 패널
+            for k in range(16):
+                x = 110 + k * 72; d.rectangle([x, y0 + 140, x + 56, y0 + 220], fill=(8, 8, 9)); d.rectangle([x, y0 + 90, x + 56, y0 + 120], fill=(225, 225, 220))
+        # LED 자리 (build.py 의 랙 LED 위치와 맞춘다: u = 0.80 + k*0.0512, 칸 안 높이 0.6875)
+        for k in range(4):
+            u = (.13 + k * .022 + .215) / .43; cx = u * W; cy = y0 + (1 - .6875) * RH
+            d.ellipse([cx - 11, cy - 11, cx + 11, cy + 11], fill=(18, 18, 20))
+            e.ellipse([cx - 7, cy - 7, cx + 7, cy + 7], fill=(10, 40, 110) if k % 2 == 0 else (20, 110, 40))
+    im.save(T + 'rack_unit.png'); em.save(T + 'rack_unit_em.png')
 
-# ── 미니 PC / NAS 전면 ──
-def box_front(name, label, w, h, slots=0):
-    im = Image.new('RGB', (w, h), (40, 41, 45)); em = Image.new('RGB', (w, h), (0, 0, 0))
-    d, e = ImageDraw.Draw(im), ImageDraw.Draw(em)
-    for y in range(0, h, 4): d.line([(0, y), (w, y)], fill=(42 + (y * 3) % 4, 43, 47))
-    d.text((40, h - 46), label, font=m(26, True), fill=(185, 185, 190))
-    e.ellipse([w - 70, h - 54, w - 46, h - 30], fill=(90, 170, 255)); d.ellipse([w - 70, h - 54, w - 46, h - 30], fill=(30, 40, 55))
-    for s in range(slots):
-        sx = 40 + s * ((w - 80) / slots)
-        d.rounded_rectangle([sx + 6, 30, sx + (w - 80) / slots - 6, h - 80], 8, fill=(24, 25, 28), outline=(60, 62, 66), width=2)
-        e.ellipse([sx + 24, h - 120, sx + 38, h - 106], fill=(90, 255, 120))
-    im.save(T + name + '.png'); em.save(T + name + '_em.png')
-
-# ── 창밖 도시 (밤): 한국 아파트 단지, 멀수록 흐리고 푸르게, 교회 붉은 십자가 ──
-def city():
+# ── 창밖: 비 오는 밤의 옛 주택가 (가로등, 젖은 지붕, 나무) ──
+def outside():
     W, H = 6144, 2304
-    im = Image.new('RGB', (W, H)); sd = ImageDraw.Draw(im)
+    im = Image.new('RGB', (W, H)); d = ImageDraw.Draw(im)
     for y in range(H):
-        t = y / H   # 위는 짙은 남색, 지평선 쪽은 도시 불빛에 물든 보라·주황
-        c = (int(10 + 70 * t ** 3), int(13 + 34 * t ** 3), int(30 + 46 * t ** 2.2))
-        sd.line([(0, y), (W, y)], fill=c)
-    def slab(ld, x, w, top, floors, col, tint, lit, scale):
-        ld.rectangle([x, top, x + w, H], fill=col + (255,))
-        fh = (H - top) / floors
-        units = max(2, int(w / (46 * scale)))
-        uw = w / units
-        for f_ in range(floors):
-            y0 = top + f_ * fh + fh * .22
-            for u in range(units):
-                if rnd.random() < lit:
-                    k = rnd.uniform(.5, 1.0); warm = rnd.random() < .78
-                    c = (int(255 * tint[0] * k), int(214 * tint[1] * k), int(150 * tint[2] * k)) if warm else (int(170 * k), int(205 * k), int(255 * k))
-                    ld.rectangle([x + u * uw + uw * .12, y0, x + u * uw + uw * .88, y0 + fh * .5], fill=c + (255,))
-                else:
-                    ld.rectangle([x + u * uw + uw * .12, y0, x + u * uw + uw * .88, y0 + fh * .5], fill=tuple(min(255, v + 6) for v in col) + (255,))
-            ld.line([(x, top + f_ * fh), (x + w, top + f_ * fh)], fill=tuple(max(0, v - 4) for v in col) + (255,), width=max(1, int(2 * scale)))
-        if rnd.random() < .5: ld.ellipse([x + w * .5 - 6 * scale, top - 16 * scale, x + w * .5 + 6 * scale, top - 4 * scale], fill=(255, 50, 50, 255))
-    layers = [  # (거리 비율, 꼭대기 범위, 색, 불빛 색조, 불 켜진 비율, 크기, 흐림)
-        (.3, (900, 1250), (26, 28, 52), (.6, .66, .95), .32, .55, 3.5),
-        (.55, (1050, 1450), (19, 20, 38), (.85, .78, .7), .4, .8, 2.0),
-        (1.0, (1250, 1650), (12, 12, 22), (1, .84, .6), .46, 1.15, 0.0)]
-    for depth, (t0, t1), col, tint, lit, sc, blur in layers:
-        layer = Image.new('RGBA', (W, H), (0, 0, 0, 0)); ld = ImageDraw.Draw(layer)
-        x = -40
+        t = y / H
+        d.line([(0, y), (W, y)], fill=(int(14 + 26 * t ** 2), int(18 + 24 * t ** 2), int(30 + 26 * t ** 1.5)))
+    def layer(blur):
+        return Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    # 먼 지붕선과 굴뚝
+    for depth, (top0, top1), col, lit, sc, blur in [(.3, (900, 1150), (24, 27, 40), .18, .6, 4), (.6, (1050, 1350), (16, 18, 28), .28, .85, 2), (1., (1250, 1550), (9, 10, 16), .35, 1.2, 0)]:
+        ly = layer(blur); ld = ImageDraw.Draw(ly); x = -50
         while x < W:
-            w = int(rnd.uniform(260, 520) * sc); top = int(rnd.uniform(t0, t1))
-            floors = int((H - top) / (34 * sc))
-            slab(ld, x, w, top, floors, col, tint, lit, sc)
-            x += w + int(rnd.uniform(40, 260) * sc)
-        if depth == 1.0:   # 가까운 줄: 붉은 네온 십자가 몇 개, 상가 간판 불빛
-            for _ in range(5):
-                cx, cy = rnd.uniform(200, W - 200), rnd.uniform(1300, 1700)
-                ld.rectangle([cx - 5, cy - 46, cx + 5, cy + 46], fill=(255, 40, 50, 255)); ld.rectangle([cx - 28, cy - 22, cx + 28, cy - 12], fill=(255, 40, 50, 255))
-            for _ in range(40):
-                sx, sy = rnd.uniform(0, W), rnd.uniform(2050, 2250)
-                c = rnd.choice([(255, 90, 120), (90, 200, 255), (255, 210, 90), (255, 255, 255)])
-                ld.rectangle([sx, sy, sx + rnd.uniform(40, 140), sy + rnd.uniform(14, 30)], fill=c + (255,))
-        if blur: layer = layer.filter(ImageFilter.GaussianBlur(blur))
-        im.paste(layer, (0, 0), layer)
-    im = im.filter(ImageFilter.GaussianBlur(3.2))
-    im.save(T + 'city.png')
+            w = int(rnd.uniform(380, 700) * sc); top = int(rnd.uniform(top0, top1)); roof = int(rnd.uniform(90, 200) * sc)
+            ld.polygon([(x, top), (x + w / 2, top - roof), (x + w, top), (x + w, H), (x, H)], fill=col + (255,))
+            if rnd.random() < .7:
+                cx = x + rnd.uniform(.2, .8) * w; ld.rectangle([cx, top - roof * .9, cx + 40 * sc, top - roof * .2], fill=col + (255,))
+            floors = int((H - top) / (230 * sc))
+            for f in range(floors):
+                for k in range(int(w / (150 * sc))):
+                    wx = x + 40 * sc + k * 150 * sc; wy = top + 60 * sc + f * 230 * sc
+                    if wx + 70 * sc > x + w: continue
+                    if rnd.random() < lit:
+                        warm = rnd.uniform(.55, 1.)
+                        ld.rectangle([wx, wy, wx + 70 * sc, wy + 110 * sc], fill=(int(255 * warm), int(190 * warm), int(110 * warm), 255))
+                        ld.line([(wx + 35 * sc, wy), (wx + 35 * sc, wy + 110 * sc)], fill=col + (255,), width=max(1, int(5 * sc)))
+                        ld.line([(wx, wy + 55 * sc), (wx + 70 * sc, wy + 55 * sc)], fill=col + (255,), width=max(1, int(5 * sc)))
+                    else:
+                        ld.rectangle([wx, wy, wx + 70 * sc, wy + 110 * sc], fill=tuple(min(255, c + 8) for c in col) + (255,))
+            x += w + int(rnd.uniform(20, 160) * sc)
+        if blur: ly = ly.filter(ImageFilter.GaussianBlur(blur))
+        im.paste(ly, (0, 0), ly)
+    # 가로수 실루엣
+    tr = layer(0); td = ImageDraw.Draw(tr)
+    def branch(x, y, a, L, w, depth):
+        if depth == 0 or L < 8: return
+        x2, y2 = x + math.cos(a) * L, y - math.sin(a) * L
+        td.line([(x, y), (x2, y2)], fill=(5, 6, 9, 255), width=max(1, int(w)))
+        for da in (-rnd.uniform(.2, .6), rnd.uniform(.2, .6)):
+            branch(x2, y2, a + da, L * rnd.uniform(.62, .8), w * .68, depth - 1)
+    for tx in (900, 2600, 4300, 5600):
+        branch(tx + rnd.uniform(-100, 100), H, math.pi / 2, 420, 46, 9)
+    im.paste(tr.filter(ImageFilter.GaussianBlur(2)), (0, 0), tr.filter(ImageFilter.GaussianBlur(2)))
+    # 가로등 불빛과 번짐
+    glow = Image.new('RGB', (W, H), (0, 0, 0)); gd = ImageDraw.Draw(glow)
+    for gx, gy in [(1700, 1500), (3900, 1560), (5300, 1480)]:
+        for r in range(260, 0, -6):
+            k = (1 - r / 260) ** 2.4; gd.ellipse([gx - r, gy - r, gx + r, gy + r], fill=(int(255 * k), int(170 * k), int(80 * k)))
+        d.rectangle([gx - 6, gy, gx + 6, H], fill=(6, 7, 10))
+    im = ImageChops.add(im, glow.filter(ImageFilter.GaussianBlur(18)))
+    # 젖은 길: 아래쪽에 불빛이 번진 반사
+    refl = im.crop((0, 1200, W, 1700)).transpose(Image.FLIP_TOP_BOTTOM).resize((W, H - 1900)).filter(ImageFilter.GaussianBlur(14))
+    refl = Image.eval(refl, lambda v: int(v * .45))
+    im.paste(refl, (0, 1900))
+    im = im.filter(ImageFilter.GaussianBlur(3))
+    im.save(T + 'outside.png')
 
 def droplets():
     W = 2048; im = Image.new('L', (W, W), 0); d = ImageDraw.Draw(im)
-    for _ in range(5200):   # 작은 물방울
+    for _ in range(5200):
         x, y, r = rnd.uniform(0, W), rnd.uniform(0, W), rnd.choice([2, 3, 3, 4, 5, 6, 8])
         for k in range(r, 0, -1): d.ellipse([x - k, y - k * 1.1, x + k, y + k * 1.1], fill=int(255 * (1 - (k / r) ** 2) ** .5))
-    for _ in range(70):     # 흘러내린 자국
+    for _ in range(70):
         x, y = rnd.uniform(0, W), rnd.uniform(0, W * .6); L = rnd.uniform(80, 420)
         for i in range(int(L)):
             xx = x + math.sin(i * .05 + x) * 3; d.ellipse([xx - 2, y + i - 2, xx + 2, y + i + 2], fill=150)
         d.ellipse([x - 7, y + L - 8, x + 7, y + L + 8], fill=255)
     im.filter(ImageFilter.GaussianBlur(1.2)).save(T + 'droplets.png')
 
-# ── 방 뒤쪽 소품: 월패드 화면, 도어락, 액자 사진 (창밖 도시 그림에서 잘라 쓴다) ──
-def extras():
-    im = Image.new('RGB', (640, 400), (10, 14, 22)); d = ImageDraw.Draw(im)
-    d.rectangle([0, 0, 640, 54], fill=(18, 28, 46)); d.text((24, 27), '12.11  02:14', font=m(28, True), fill=(190, 210, 240), anchor='lm')
-    d.text((40, 150), '22.5°', font=f('SemiBold', 110), fill=(220, 232, 250))
-    d.text((44, 285), '실내 온도   습도 41%', font=f('Medium', 30), fill=(130, 150, 180))
-    for i, t in enumerate(['조명', '난방', '환기']):
-        d.rounded_rectangle([400, 90 + i * 96, 610, 170 + i * 96], 14, fill=(24, 36, 58)); d.text((505, 130 + i * 96), t, font=f('Medium', 30), fill=(170, 190, 220), anchor='mm')
-    im.save(T + 'wallpad.png')
-    im = Image.new('RGB', (200, 360), (16, 16, 18)); em = Image.new('RGB', (200, 360), (0, 0, 0)); d, e = ImageDraw.Draw(im), ImageDraw.Draw(em)
-    for r in range(4):
-        for c in range(3):
-            x, y = 40 + c * 60, 70 + r * 62
-            d.rounded_rectangle([x - 18, y - 18, x + 18, y + 18], 6, fill=(30, 30, 34)); d.text((x, y), '123456789*0#'[r * 3 + c], font=m(26), fill=(70, 72, 80), anchor='mm')
-    e.ellipse([92, 318, 108, 334], fill=(60, 140, 255)); im.save(T + 'doorlock.png'); em.save(T + 'doorlock_em.png')
-    city_im = Image.open(T + 'city.png')
-    for i, box_ in enumerate([(1200, 900, 2400, 1800), (3900, 1100, 4700, 2100), (300, 1300, 1500, 2200)]):
-        ph = city_im.crop(box_).resize((600, int(600 * (box_[3] - box_[1]) / (box_[2] - box_[0]))))
-        from PIL import ImageEnhance
-        ph = ImageEnhance.Brightness(ph).enhance(1.25)
-        im = Image.new('RGB', (ph.width + 80, ph.height + 80), (236, 234, 228)); im.paste(ph, (40, 40)); im.save(T + f'photo{i}.png')
+# ── 식물 도판 (빛바랜 종이에 세피아 잉크) ──
+INK = (74, 50, 28)
+def parchment(W, H):
+    im = Image.new('RGB', (W, H), (226, 211, 176)); px = im.load()
+    n = Image.effect_noise((W, H), 40).convert('L').filter(ImageFilter.GaussianBlur(2))
+    im = Image.composite(Image.new('RGB', (W, H), (205, 186, 146)), im, n.point(lambda v: max(0, v - 110) * 2))
+    vg = Image.new('L', (W, H), 255); vd = ImageDraw.Draw(vg)
+    for k in range(60): vd.rectangle([k * 4, k * 4, W - k * 4, H - k * 4], outline=255 - int(255 * (1 - k / 60) ** 2))
+    dark = Image.new('RGB', (W, H), (170, 140, 95))
+    im = Image.composite(im, dark, vg.filter(ImageFilter.GaussianBlur(30)))
+    return im
 
-import sys
-if 'drops' in sys.argv: droplets()
-elif 'extras' in sys.argv: extras()
-elif 'city' in sys.argv: city()
-else:
-    main_screen(); side_screen(); patch_panel(); switch()
-    box_front('minipc', 'pve-01', 1000, 300); box_front('minipc2', 'pve-02', 1000, 300); box_front('nas', 'nas', 1400, 520, slots=4)
-    city(); extras()
-print('ok')
+def frond(d, x, y, L, a, w, depth=1):
+    pts = []
+    for i in range(40):
+        t = i / 39; pts.append((x + math.cos(a + .4 * t) * L * t, y - math.sin(a + .4 * t) * L * t))
+    d.line(pts, fill=INK, width=max(1, int(w)))
+    for i in range(3, 39, 2):
+        t = i / 39; px_, py_ = pts[i]; s = (1 - t) * L * .22 + 6
+        for sg in (-1, 1):
+            b = a + .4 * t + sg * 1.1
+            tip = (px_ + math.cos(b) * s, py_ - math.sin(b) * s)
+            mid = (px_ + math.cos(b + sg * .25) * s * .5, py_ - math.sin(b + sg * .25) * s * .5)
+            d.polygon([(px_, py_), mid, tip, (px_ + math.cos(b - sg * .25) * s * .5, py_ - math.sin(b - sg * .25) * s * .5)], outline=INK, fill=(150, 140, 95))
+
+def leaf(d, cx, cy, L, a):
+    pts = []
+    for i in range(41):
+        t = i / 40; wv = math.sin(math.pi * t) ** .9 * L * .32
+        pts.append((t, wv))
+    left = [(cx + math.cos(a) * t * L - math.sin(a) * wv, cy - math.sin(a) * t * L - math.cos(a) * wv) for t, wv in pts]
+    right = [(cx + math.cos(a) * t * L + math.sin(a) * wv, cy - math.sin(a) * t * L + math.cos(a) * wv) for t, wv in pts]
+    d.polygon(left + right[::-1], fill=(132, 140, 90), outline=INK)
+    d.line([(cx, cy), (cx + math.cos(a) * L, cy - math.sin(a) * L)], fill=INK, width=3)
+    for i in range(4, 38, 4):
+        t = i / 40; bx, by = cx + math.cos(a) * t * L, cy - math.sin(a) * t * L
+        for sg in (-1, 1):
+            vb = a + sg * .9; ln = math.sin(math.pi * t) * L * .28
+            d.line([(bx, by), (bx + math.cos(vb) * ln, by - math.sin(vb) * ln)], fill=INK, width=2)
+
+def prints():
+    W, H = 800, 1040
+    names = [('Polypodium vulgare', 'Pl. XII'), ('Quercus robur', 'Pl. IV'), ('Agaricus campestris', 'Pl. XXI'), ('Pteridium aquilinum', 'Pl. VII'), ('Hedera helix', 'Pl. IX'), ('Nautilus pompilius', 'Pl. XXX')]
+    for i, (nm, pl) in enumerate(names):
+        im = parchment(W, H); d = ImageDraw.Draw(im)
+        d.rectangle([40, 40, W - 40, H - 40], outline=INK, width=2); d.rectangle([52, 52, W - 52, H - 52], outline=INK, width=1)
+        cx, cy = W // 2, int(H * .78)
+        if i in (0, 3):
+            for k, a in enumerate((1.25, 1.57, 1.9)): frond(d, cx + (k - 1) * 40, cy, 560 - abs(k - 1) * 120, a, 5)
+        elif i == 1:
+            for k, a in enumerate((.6, 1.1, 1.6, 2.1, 2.6)): leaf(d, cx, cy - 60, 260, a)
+            for k in range(3): d.ellipse([cx - 160 + k * 120, cy + 30, cx - 110 + k * 120, cy + 100], fill=(150, 110, 60), outline=INK, width=3)
+        elif i == 2:
+            for k, (ox, s) in enumerate([(-120, .8), (90, 1.), (10, .55)]):
+                bx, by = cx + ox, cy
+                d.rectangle([bx - 26 * s, by - 260 * s, bx + 26 * s, by], fill=(214, 196, 160), outline=INK, width=3)
+                d.pieslice([bx - 170 * s, by - 420 * s, bx + 170 * s, by - 160 * s], 180, 360, fill=(160, 112, 70), outline=INK, width=3)
+                for g in range(-150, 151, 14): d.line([(bx + g * s, by - 290 * s), (bx, by - 262 * s)], fill=INK, width=1)
+        elif i == 4:
+            pts = [(cx - 200 + t * 4, cy - t * 5 + 60 * math.sin(t / 25)) for t in range(0, 130, 2)]
+            d.line(pts, fill=INK, width=6)
+            for k in range(6, len(pts), 7):
+                x, y = pts[k]; a = 1.57 + (1 if k % 2 else -1) * .9
+                leaf(d, x, y, 110, a)
+        else:
+            r = 9.
+            for t in range(0, 760, 2):
+                a = math.radians(t); rr = r * math.exp(.2 * a)
+                x, y = cx + rr * math.cos(a), cy - 300 + rr * math.sin(a)
+                d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=INK)
+                if t % 24 == 0: d.line([(cx, cy - 300), (x, y)], fill=(120, 90, 60), width=2)
+        d.text((W // 2, H - 110), nm, font=SERIF_I(40), fill=INK, anchor='mm')
+        d.text((W // 2, 100), pl, font=SERIF(34), fill=INK, anchor='mm')
+        im = im.filter(ImageFilter.GaussianBlur(.6)); im.save(T + f'print{i}.png')
+
+def notes():
+    texts = [['fix DNS', 'cache!'], ['ECH', 'write-up'], ['nix flake', 'update'], ['backup', 'pve-02'], ['git rebase', '-i ?'], ['PR #5', 'review']]
+    cols = [(250, 222, 92), (250, 222, 92), (247, 205, 120), (250, 222, 92), (190, 220, 245), (250, 222, 92)]
+    for i, (lines, c) in enumerate(zip(texts, cols)):
+        W = 256; im = Image.new('RGB', (W, W), c); d = ImageDraw.Draw(im)
+        for y in range(W): d.line([(0, y), (W, y)], fill=tuple(int(v * (1 - .12 * y / W)) for v in c))
+        d.rectangle([0, 0, W, 40], fill=tuple(int(v * .9) for v in c))
+        for k, t in enumerate(lines): d.text((24, 70 + k * 62), t, font=HAND(44), fill=(40, 40, 70))
+        im.save(T + f'note{i}.png')
+
+# ── 페르시아 러그: 붉은 바탕, 남색 테두리, 가운데 메달리온 ──
+def rug():
+    W, H = 1600, 2320
+    RED, NAVY, CREAM, GOLD, DRED, TEAL = (140, 36, 28), (35, 45, 68), (214, 196, 160), (196, 150, 72), (92, 22, 20), (40, 82, 86)
+    im = Image.new('RGB', (W, H), RED); d = ImageDraw.Draw(im)
+    # 색이 띠처럼 조금씩 다른 염색 얼룩(abrash)
+    for y in range(0, H, 6):
+        k = .93 + .07 * math.sin(y / 97) + rnd.uniform(-.02, .02)
+        d.rectangle([0, y, W, y + 6], fill=tuple(int(v * k) for v in RED))
+    def sym(fn):   # 네 귀퉁이 대칭으로 그리기
+        for sx in (1, -1):
+            for sy in (1, -1): fn(sx, sy)
+    cx, cy = W / 2, H / 2
+    # 바탕 무늬: 작은 꽃과 별을 대칭으로 흩뿌림
+    for _ in range(260):
+        x, y = rnd.uniform(240, cx - 40), rnd.uniform(240, cy - 40); s = rnd.uniform(10, 22); c = rnd.choice([NAVY, CREAM, GOLD, DRED, TEAL])
+        def flower(sx, sy, x=x, y=y, s=s, c=c):
+            px, py = cx + sx * (cx - x), cy + sy * (cy - y)
+            for k in range(6):
+                a = k * math.pi / 3; d.ellipse([px + math.cos(a) * s * .6 - s * .35, py + math.sin(a) * s * .6 - s * .35, px + math.cos(a) * s * .6 + s * .35, py + math.sin(a) * s * .6 + s * .35], fill=c)
+            d.ellipse([px - s * .3, py - s * .3, px + s * .3, py + s * .3], fill=CREAM if c != CREAM else DRED)
+        sym(flower)
+    # 덩굴 줄기
+    for _ in range(40):
+        x0, y0 = rnd.uniform(240, cx), rnd.uniform(240, cy); pts = [(x0 + 60 * math.sin(t / 8), y0 + t * 4) for t in range(30)]
+        sym(lambda sx, sy, pts=pts: d.line([(cx + sx * (cx - x), cy + sy * (cy - y)) for x, y in pts], fill=NAVY, width=3))
+    # 귀퉁이 장식 (사분원)
+    def corner(sx, sy):
+        px, py = cx - sx * (cx - 230), cy - sy * (cy - 230)
+        for r, c in [(330, NAVY), (290, TEAL), (250, NAVY), (180, CREAM), (150, DRED)]:
+            d.pieslice([px - r, py - r, px + r, py + r], *({(1, 1): (0, 90), (-1, 1): (90, 180), (-1, -1): (180, 270), (1, -1): (270, 360)}[(sx, sy)]), fill=c)
+    sym(corner)
+    # 가운데 메달리온: 마름모 + 원 + 꽃잎
+    for k, (rx, ry, c) in enumerate([(430, 620, NAVY), (395, 575, GOLD), (370, 540, NAVY), (330, 480, DRED)]):
+        d.polygon([(cx, cy - ry), (cx + rx, cy), (cx, cy + ry), (cx - rx, cy)], fill=c)
+    for r, c in [(290, CREAM), (270, NAVY), (230, RED), (170, CREAM), (150, TEAL), (110, NAVY), (60, GOLD), (30, DRED)]:
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=c)
+    for k in range(16):
+        a = k * math.pi / 8; px, py = cx + math.cos(a) * 200, cy + math.sin(a) * 200
+        d.ellipse([px - 26, py - 26, px + 26, py + 26], fill=GOLD if k % 2 else CREAM); d.ellipse([px - 10, py - 10, px + 10, py + 10], fill=DRED)
+    for sy in (-1, 1):   # 위아래 펜던트
+        py = cy + sy * 700
+        d.polygon([(cx, py - 90), (cx + 90, py), (cx, py + 90), (cx - 90, py)], fill=NAVY); d.ellipse([cx - 40, py - 40, cx + 40, py + 40], fill=GOLD)
+    # 테두리: 바깥 가드, 넓은 남색 띠(꽃 반복), 안쪽 가드
+    def frame(m, w, c): d.rectangle([m, m, W - m, H - m], outline=c, width=w)
+    frame(0, 40, DRED); frame(40, 12, CREAM); frame(52, 150, NAVY); frame(202, 12, CREAM); frame(214, 14, DRED)
+    step = 70
+    for t in range(0, max(W, H), step):
+        for (x, y) in [(t, 127), (t, H - 127), (127, t), (W - 127, t)]:
+            if 100 < x < W - 100 and 100 < y < H - 100:
+                d.ellipse([x - 26, y - 26, x + 26, y + 26], fill=RED); d.ellipse([x - 14, y - 14, x + 14, y + 14], fill=GOLD); d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=NAVY)
+                d.polygon([(x + 36, y), (x + 50, y - 10), (x + 64, y), (x + 50, y + 10)], fill=CREAM) if x + 64 < W - 100 else None
+    # 닳음과 털 결
+    n = Image.effect_noise((W, H), 60).convert('L')
+    im = Image.composite(im, Image.eval(im, lambda v: int(v * .72)), n.point(lambda v: 255 if v > 70 else 120))
+    im = im.filter(ImageFilter.GaussianBlur(1.4))
+    wear = Image.effect_noise((W // 8, H // 8), 90).convert('L').resize((W, H), Image.BICUBIC).filter(ImageFilter.GaussianBlur(20))
+    im = Image.composite(Image.eval(im, lambda v: int(v * 1.12)), im, wear.point(lambda v: max(0, v - 150) * 3))
+    im.save(T + 'rug.png')
+
+if __name__ == '__main__':
+    if 'drops' in sys.argv: droplets()
+    else:
+        main_screen(); screens(); rack_units(); outside(); droplets(); prints(); notes(); rug()
+    print('ok')

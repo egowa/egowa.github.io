@@ -2,3 +2,4 @@ blender/out/
 blender/tex/
 blender/fonts/
 web/node_modules/
+blender/__pycache__/

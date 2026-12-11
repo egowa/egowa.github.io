@@ -1,621 +1,866 @@
-# 원룸 창가 홈랩 책상 — Blender(bpy)로 방을 만들고 Cycles로 렌더한다.
-# 실행: python build.py [--samples N] [--res WxH] [--out file] [--blend file]
-import os as _os
+# 밤의 서재 — 책장으로 둘러싼 모퉁이 책상. Blender(bpy)로 방을 만들고 Cycles로 미리보기를 렌더한다.
+# 실행: blender -b --python build.py -- [--samples N] [--res WxH] [--out file] [--blend file] [--cam main|left|right|back]
+#       또는 pip bpy로 python build.py ...
+# 좌표: 미터, Z 위. 북쪽 벽(y=0)에 책상, 서쪽 벽(x=-2)에 창, 동·남·서쪽 벽에 책장. 카메라는 의자 뒤에서 북쪽을 본다.
+import os as _os, sys as _sys
 HERE = _os.path.dirname(_os.path.abspath(__file__)) + '/'
-import bpy, bmesh, math, sys, random
-from mathutils import Vector
+if HERE not in _sys.path: _sys.path.insert(0, HERE)
+import importlib, lib; importlib.reload(lib)
+from lib import *
+import bpy, bmesh, math, random
+from mathutils import Vector, Matrix, Euler
 
-A = dict(samples=96, res='1600x1000', out=HERE + 'out/render.png', blend='', cam='main')
-for i, a in enumerate(sys.argv):
-    if a.startswith('--'): A[a[2:]] = sys.argv[i + 1]
+A = dict(samples='64', res='1600x1000', out=HERE + 'out/render.png', blend='', cam='main', render='')
+for i, a in enumerate(_sys.argv):
+    if a.startswith('--') and len(a) > 2 and i + 1 < len(_sys.argv): A[a[2:]] = _sys.argv[i + 1]
 T = HERE + 'tex/'
-R = random.Random(11)
-
-bpy.ops.wm.read_factory_settings(use_empty=True)
-S = bpy.context.scene
+P = HERE + 'tex/ph/'           # Poly Haven 텍스처 (fetch.py가 받아 둔다)
+R = random.Random(23)
+S = reset()
 S.unit_settings.system = 'METRIC'
+rad = math.radians
 
-# ───────────── 재질 도구 ─────────────
-def node_mat(name):
-    m = bpy.data.materials.new(name); m.use_nodes = True
-    nt = m.node_tree; b = nt.nodes['Principled BSDF']
-    return m, nt, b
-
-def mat(name, color, rough=.5, metal=0., spec=.5, coat=0.):
-    m, nt, b = node_mat(name)
-    b.inputs['Base Color'].default_value = (*color, 1)
-    b.inputs['Roughness'].default_value = rough
-    b.inputs['Metallic'].default_value = metal
-    b.inputs['Specular IOR Level'].default_value = spec
-    if coat: b.inputs['Coat Weight'].default_value = coat
-    return m
-
-def noisy(name, color, rough=.5, scale=40., amt=.08, metal=0., bump=.05):
-    """색과 거칠기에 잔잔한 얼룩, 표면에 약한 요철을 준다."""
-    m, nt, b = node_mat(name)
-    n = nt.nodes.new('ShaderNodeTexNoise'); n.inputs['Scale'].default_value = scale; n.inputs['Detail'].default_value = 8
-    ramp = nt.nodes.new('ShaderNodeMapRange'); ramp.inputs['To Min'].default_value = 1 - amt; ramp.inputs['To Max'].default_value = 1 + amt
-    nt.links.new(n.outputs['Fac'], ramp.inputs['Value'])
-    mix = nt.nodes.new('ShaderNodeMix'); mix.data_type = 'RGBA'; mix.blend_type = 'MULTIPLY'; mix.inputs['Factor'].default_value = 1
-    mix.inputs[6].default_value = (*color, 1)
-    nt.links.new(ramp.outputs['Result'], mix.inputs[7])
-    nt.links.new(mix.outputs[2], b.inputs['Base Color'])
-    rr = nt.nodes.new('ShaderNodeMapRange'); rr.inputs['To Min'].default_value = rough * .8; rr.inputs['To Max'].default_value = min(1, rough * 1.2)
-    nt.links.new(n.outputs['Fac'], rr.inputs['Value']); nt.links.new(rr.outputs['Result'], b.inputs['Roughness'])
-    b.inputs['Metallic'].default_value = metal
-    if bump:
-        bp = nt.nodes.new('ShaderNodeBump'); bp.inputs['Strength'].default_value = bump; bp.inputs['Distance'].default_value = .002
-        n2 = nt.nodes.new('ShaderNodeTexNoise'); n2.inputs['Scale'].default_value = scale * 8
-        nt.links.new(n2.outputs['Fac'], bp.inputs['Height']); nt.links.new(bp.outputs['Normal'], b.inputs['Normal'])
-    return m
-
-def wood(name, base=(.42, .27, .16), dark=(.24, .14, .08), scale=(1., 18., 1.), rough=.42, planks=False):
-    m, nt, b = node_mat(name)
-    tc = nt.nodes.new('ShaderNodeTexCoord'); mp = nt.nodes.new('ShaderNodeMapping'); mp.inputs['Scale'].default_value = scale
-    nt.links.new(tc.outputs['Object'], mp.inputs['Vector'])
-    wv = nt.nodes.new('ShaderNodeTexWave'); wv.wave_type = 'RINGS'; wv.inputs['Scale'].default_value = 2.2
-    wv.inputs['Distortion'].default_value = 7; wv.inputs['Detail'].default_value = 6; wv.inputs['Detail Scale'].default_value = 1.4
-    nt.links.new(mp.outputs['Vector'], wv.inputs['Vector'])
-    cr = nt.nodes.new('ShaderNodeValToRGB'); cr.color_ramp.elements[0].color = (*dark, 1); cr.color_ramp.elements[1].color = (*base, 1)
-    cr.color_ramp.elements[0].position = .25
-    nt.links.new(wv.outputs['Fac'], cr.inputs['Fac'])
-    col = cr.outputs['Color']
-    if planks:
-        br = nt.nodes.new('ShaderNodeTexBrick'); br.inputs['Scale'].default_value = 1; br.inputs['Mortar Size'].default_value = .004
-        br.inputs['Brick Width'].default_value = 1.2; br.inputs['Row Height'].default_value = .19; br.offset = .37
-        br.inputs['Color1'].default_value = (1, 1, 1, 1); br.inputs['Color2'].default_value = (.78, .74, .7, 1); br.inputs['Mortar'].default_value = (.25, .22, .2, 1)
-        nt.links.new(tc.outputs['Object'], br.inputs['Vector'])
-        mx = nt.nodes.new('ShaderNodeMix'); mx.data_type = 'RGBA'; mx.blend_type = 'MULTIPLY'; mx.inputs['Factor'].default_value = 1
-        nt.links.new(col, mx.inputs[6]); nt.links.new(br.outputs['Color'], mx.inputs[7]); col = mx.outputs[2]
-    nt.links.new(col, b.inputs['Base Color'])
-    b.inputs['Roughness'].default_value = rough
-    bp = nt.nodes.new('ShaderNodeBump'); bp.inputs['Strength'].default_value = .06
-    nt.links.new(wv.outputs['Fac'], bp.inputs['Height']); nt.links.new(bp.outputs['Normal'], b.inputs['Normal'])
-    return m
-
-def emit(name, color, strength):
-    m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree
-    nt.nodes.remove(nt.nodes['Principled BSDF'])
-    e = nt.nodes.new('ShaderNodeEmission'); e.inputs['Color'].default_value = (*color, 1); e.inputs['Strength'].default_value = strength
-    nt.links.new(e.outputs[0], nt.nodes['Material Output'].inputs['Surface'])
-    return m
-
-def img_mat(name, path, rough=.4, em_path=None, em_strength=0., emissive_main=0., metal=0., glossy_screen=False):
-    m, nt, b = node_mat(name)
-    tx = nt.nodes.new('ShaderNodeTexImage'); tx.image = bpy.data.images.load(path); tx.extension = 'CLIP'
-    nt.links.new(tx.outputs['Color'], b.inputs['Base Color'])
-    b.inputs['Roughness'].default_value = rough; b.inputs['Metallic'].default_value = metal
-    if emissive_main:
-        b.inputs['Base Color'].default_value = (0, 0, 0, 1)
-        nt.links.remove(b.inputs['Base Color'].links[0])
-        b.inputs['Base Color'].default_value = (.005, .005, .006, 1)
-        nt.links.new(tx.outputs['Color'], b.inputs['Emission Color']); b.inputs['Emission Strength'].default_value = emissive_main
-        b.inputs['Roughness'].default_value = .18 if glossy_screen else rough
-    if em_path:
-        te = nt.nodes.new('ShaderNodeTexImage'); te.image = bpy.data.images.load(em_path); te.extension = 'CLIP'
-        nt.links.new(te.outputs['Color'], b.inputs['Emission Color']); b.inputs['Emission Strength'].default_value = em_strength
-    return m
-
-def glass(name, tint=(1, 1, 1), rough=.02, drops=None):
-    m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree
-    nt.nodes.remove(nt.nodes['Principled BSDF'])
-    g = nt.nodes.new('ShaderNodeBsdfGlass'); g.inputs['Color'].default_value = (*tint, 1); g.inputs['Roughness'].default_value = rough; g.inputs['IOR'].default_value = 1.45
-    if drops:
-        tx = nt.nodes.new('ShaderNodeTexImage'); tx.image = bpy.data.images.load(drops); tx.image.colorspace_settings.name = 'Non-Color'
-        mp = nt.nodes.new('ShaderNodeMapping'); mp.inputs['Scale'].default_value = (1.6, 1.6, 1); tc = nt.nodes.new('ShaderNodeTexCoord')
-        nt.links.new(tc.outputs['UV'], mp.inputs['Vector']); nt.links.new(mp.outputs['Vector'], tx.inputs['Vector'])
-        bp = nt.nodes.new('ShaderNodeBump'); bp.inputs['Strength'].default_value = .9; bp.inputs['Distance'].default_value = .004
-        nt.links.new(tx.outputs['Color'], bp.inputs['Height']); nt.links.new(bp.outputs['Normal'], g.inputs['Normal'])
-    tr = nt.nodes.new('ShaderNodeBsdfTransparent')
-    lp = nt.nodes.new('ShaderNodeLightPath'); mx = nt.nodes.new('ShaderNodeMixShader')
-    nt.links.new(lp.outputs['Is Shadow Ray'], mx.inputs[0]); nt.links.new(g.outputs[0], mx.inputs[1]); nt.links.new(tr.outputs[0], mx.inputs[2])
-    nt.links.new(mx.outputs[0], nt.nodes['Material Output'].inputs['Surface'])
-    return m
-
-# ───────────── 형태 도구 ─────────────
-def obj_from(o, name, m, bevel=0., seg=3, smooth=True):
-    o.name = name
-    if m: o.data.materials.append(m)
-    if bevel:
-        bv = o.modifiers.new('bevel', 'BEVEL'); bv.width = bevel; bv.segments = seg; bv.limit_method = 'ANGLE'; bv.harden_normals = False
-    if smooth:
-        for p in o.data.polygons: p.use_smooth = True
-        try: o.data.shade_smooth_by_angle(angle=math.radians(35))
-        except Exception: pass
-    return o
-
-def box(name, size, loc, m, bevel=.004, rot=(0, 0, 0)):
-    bpy.ops.mesh.primitive_cube_add(size=1, location=loc, rotation=rot)
-    o = bpy.context.object; o.scale = size; bpy.ops.object.transform_apply(scale=True)
-    return obj_from(o, name, m, bevel)
-
-def cyl(name, r, h, loc, m, rot=(0, 0, 0), verts=48, bevel=.002, r2=None):
-    if r2 is None: bpy.ops.mesh.primitive_cylinder_add(radius=r, depth=h, location=loc, rotation=rot, vertices=verts)
-    else: bpy.ops.mesh.primitive_cone_add(radius1=r, radius2=r2, depth=h, location=loc, rotation=rot, vertices=verts)
-    return obj_from(bpy.context.object, name, m, bevel)
-
-def plane(name, w, h, loc, m, rot=(math.pi / 2, 0, 0)):
-    bpy.ops.mesh.primitive_plane_add(size=1, location=loc, rotation=rot)
-    o = bpy.context.object; o.scale = (w, h, 1); bpy.ops.object.transform_apply(scale=True)
-    return obj_from(o, name, m, 0, smooth=False)
-
-def curve_tube(name, pts, r, m, res=24):
-    cu = bpy.data.curves.new(name, 'CURVE'); cu.dimensions = '3D'; cu.bevel_depth = r; cu.bevel_resolution = 4; cu.resolution_u = res
-    sp = cu.splines.new('BEZIER'); sp.bezier_points.add(len(pts) - 1)
-    for p, c in zip(sp.bezier_points, pts):
-        p.co = c; p.handle_left_type = p.handle_right_type = 'AUTO'
-    o = bpy.data.objects.new(name, cu); S.collection.objects.link(o); o.data.materials.append(m)
-    return o
+# ───────────── 방 크기 ─────────────
+X0, X1, Y0, Y1, H = -2.0, 2.0, -4.4, 0.0, 2.75
+TW = .15                                   # 벽 두께
+WY0, WY1, WZ0, WZ1 = -2.30, -1.22, .86, 2.30   # 서쪽 벽 창 구멍 (y 범위, 높이 범위)
+WAIN = .92                                 # 징두리 판벽 높이
 
 # ───────────── 재질 ─────────────
+MAH = wood_set('mahogany', (.135, .05, .027), (.05, .017, .009), rough=.36, coat=.2)
+MAH_D = wood_set('mahogany_dark', (.085, .032, .018), (.035, .012, .007), rough=.42, coat=.15)
+WAL = wood_set('walnut', (.16, .085, .045), (.06, .03, .016), rough=.45, coat=.1)
 M = dict(
-    wall=noisy('wall', (.78, .77, .74), .85, 6, .04, bump=.15),
-    ceil=noisy('ceiling', (.8, .8, .79), .9, 5, .03, bump=.05),
-    floor=wood('floor', (.46, .33, .22), (.30, .20, .12), (1, 14, 1), .38, planks=True),
-    desk=wood('desk', (.55, .40, .27), (.36, .24, .14), (1.2, 22, 1), .32),
-    deskleg=mat('deskleg', (.03, .03, .032), .35, 1.),
-    black=noisy('black_plastic', (.018, .018, .02), .42, 60, .05, bump=.02),
-    bezel=mat('bezel', (.012, .012, .014), .3, 0, .5),
-    metal=noisy('alu', (.6, .6, .62), .32, 80, .05, metal=1., bump=.01),
-    darkmetal=noisy('dark_metal', (.08, .08, .09), .35, 70, .06, metal=1., bump=.01),
-    white=noisy('white_plastic', (.82, .82, .8), .35, 50, .03, bump=.01),
-    keycap=mat('keycap', (.06, .06, .065), .55),
-    keycap2=mat('keycap_accent', (.68, .66, .62), .5),
-    frame=mat('window_frame', (.86, .86, .84), .45),
-    curtain=noisy('curtain', (.34, .36, .40), .9, 12, .1, bump=.08),
-    mug=mat('mug', (.86, .84, .8), .18, 0, .6),
-    tea=mat('tea', (.1, .05, .02), .05),
-    leaf=noisy('leaf', (.06, .2, .07), .5, 20, .12, bump=.05),
-    pot=noisy('pot', (.55, .33, .22), .8, 30, .08, bump=.1),
-    book=[noisy(f'book{i}', c, .7, 30, .05, bump=.02) for i, c in enumerate([(.55, .12, .1), (.1, .2, .35), (.75, .7, .6), (.15, .3, .2), (.6, .45, .15), (.2, .2, .22), (.8, .8, .78)])],
-    cable=[mat(f'cable{i}', c, .38, 0, .5) for i, c in enumerate([(.03, .25, .8), (.8, .55, .02), (.75, .06, .06), (.05, .5, .15), (.6, .6, .62), (.45, .1, .6)])],
-    blackcable=mat('black_cable', (.015, .015, .015), .45),
-    glass=glass('window_glass', (.92, .95, 1.0), drops=T + 'droplets.png'),
-    lampbulb=emit('lamp_bulb', (1., .72, .42), 10),
-    mattepaper=noisy('paper', (.9, .89, .86), .9, 20, .03, bump=.02),
-    rubber=mat('rubber', (.02, .02, .02), .8),
+    wall=noisy('wall_paint', (.062, .066, .045), .85, 5, .05, bump=.08),
+    plaster=noisy('plaster', (.32, .28, .21), .9, 4, .04, bump=.05),
+    brass=noisy('brass', (.72, .5, .2), .3, 120, .08, metal=1., bump=.01),
+    brass_old=noisy('brass_aged', (.5, .34, .13), .42, 90, .15, metal=1., bump=.02),
+    black=noisy('black_plastic', (.015, .015, .017), .42, 60, .05, bump=.02),
+    matte_black=noisy('powder_steel', (.02, .02, .022), .55, 80, .06, metal=.6, bump=.03),
+    bezel=mat('bezel', (.01, .01, .012), .3, 0, .5),
+    alu=noisy('aluminium', (.55, .56, .58), .3, 80, .04, metal=1., bump=.01),
+    fabric=noisy('chair_fabric', (.025, .025, .028), .9, 140, .12, bump=.2),
+    mesh=noisy('chair_mesh', (.02, .02, .022), .8, 300, .2, bump=.3),
+    rubber=mat('rubber', (.015, .015, .015), .8),
+    keycap=noisy('keycap_cream', (.62, .58, .48), .55, 60, .04, bump=.01),
+    keycap2=noisy('keycap_grey', (.30, .29, .26), .55, 60, .04, bump=.01),
+    keycap_red=mat('keycap_red', (.6, .08, .04), .5),
+    ceramic=mat('ceramic', (.78, .74, .66), .15, 0, .6),
+    coffee=mat('coffee', (.035, .015, .006), .05),
+    paper=noisy('paper', (.72, .66, .52), .9, 20, .04, bump=.02),
+    leather=noisy('leather_brown', (.18, .07, .03), .5, 40, .12, bump=.1),
+    deskpad=noisy('desk_mat', (.03, .028, .025), .8, 90, .06, bump=.05),
+    pot=noisy('terracotta', (.42, .16, .07), .75, 30, .1, bump=.15),
+    soil=noisy('soil', (.03, .02, .012), .95, 60, .2, bump=.3),
+    leaf=noisy('leaf', (.04, .16, .035), .45, 20, .15, bump=.05),
+    leaf2=noisy('leaf_light', (.10, .26, .05), .45, 20, .15, bump=.05),
+    succulent=noisy('succulent', (.18, .30, .22), .55, 20, .1, bump=.03),
+    snake=noisy('snake_plant', (.06, .16, .05), .4, 30, .2, bump=.04),
+    cord=mat('cord', (.02, .018, .015), .5),
+    cable=mat('cable', (.012, .012, .014), .45),
+    cable_blue=mat('cable_blue', (.02, .06, .25), .4),
+    glass_clear=glass('glass_clear', (.95, .97, 1.)),
+    window_glass=glass('window_glass', (.92, .95, 1.0), drops=T + 'droplets.png'),
+    shade=colored_glass('green_glass', (.01, .22, .05), .6),
+    bulb=emit('bulb_warm', (1., .62, .28), 18.),
+    bulb_dim=emit('sconce_glow', (1., .7, .4), 6.),
+    led_blue=emit('led_blue', (.05, .35, 1.), 25.),
+    led_green=emit('led_green', (.1, 1., .3), 20.),
+    stand=noisy('monitor_stand', (.035, .035, .038), .45, 80, .04, metal=.8, bump=.01),
+    gilt=noisy('gilt_frame', (.45, .3, .1), .35, 50, .1, metal=1., bump=.02),
+    lampshade=noisy('lampshade_linen', (.62, .5, .36), .9, 120, .06, bump=.1),
+    globe=noisy('globe_paper', (.42, .36, .22), .5, 8, .25, bump=.05),
 )
-M['screen_main'] = img_mat('screen_main', T + 'screen_main.png', emissive_main=3.2, glossy_screen=True)
-M['screen_side'] = img_mat('screen_side', T + 'screen_side.png', emissive_main=2.8, glossy_screen=True)
-M['patch'] = img_mat('patch_panel', T + 'patch_panel.png', .45, metal=.3)
-M['switch'] = img_mat('switch', T + 'switch.png', .45, T + 'switch_em.png', 8)
-M['minipc'] = img_mat('minipc', T + 'minipc.png', .4, T + 'minipc_em.png', 6, metal=.5)
-M['minipc2'] = img_mat('minipc2', T + 'minipc2.png', .4, T + 'minipc2_em.png', 6, metal=.5)
-M['nas'] = img_mat('nas', T + 'nas.png', .45, T + 'nas_em.png', 6)
-M['ipad'] = img_mat('ipad_screen', T + 'screen_side.png', emissive_main=.0, glossy_screen=True)
+M['books'] = book_mat()
+M['floor'] = tiled_mat('floor_parquet', P + 'herringbone_parquet', 1 / 3.4, tint=(.42, .25, .17), rough_mul=.8) if _os.path.isdir(P + 'herringbone_parquet') else wood('floor_parquet', (.16, .08, .04), (.07, .033, .016), 'X', .4, 1.)
+M['rug'] = img_mat('persian_rug', T + 'rug.png', .95, fallback=(.25, .05, .03))
+M['rug_fringe'] = noisy('rug_fringe', (.55, .5, .4), .95, 200, .2, bump=.3)
+M['screen_main'] = img_mat('screen_main', T + 'screen_main.png', emissive_main=3.0, glossy_screen=True, fallback=(.05, .06, .09))
+M['screen_side'] = img_mat('screen_side', T + 'screen_side.png', emissive_main=2.6, glossy_screen=True, fallback=(.05, .06, .09))
+M['screen_right'] = img_mat('screen_right', T + 'screen_right.png', emissive_main=2.6, glossy_screen=True, fallback=(.05, .06, .09))
+M['laptop_screen'] = img_mat('laptop_screen', T + 'screen_laptop.png', emissive_main=1.8, glossy_screen=True, fallback=(.05, .06, .09))
+M['rack_front'] = img_mat('rack_unit', T + 'rack_unit.png', .45, T + 'rack_unit_em.png', 10, metal=.4, fallback=(.03, .03, .035))
+M['outside'] = img_mat('outside', T + 'outside.png', emissive_main=1.4, fallback=(.01, .012, .02))
+PRINTS = [img_mat(f'print{i}', T + f'print{i}.png', .8, fallback=(.6, .55, .45)) for i in range(6)]
+NOTES = [img_mat(f'note{i}', T + f'note{i}.png', .85, fallback=(.95, .82, .3)) for i in range(6)]
 
-# ───────────── 방 ─────────────
-RX0, RX1, RY0, RY1, RH = -1.9, 1.7, -3.4, 0.0, 2.35   # 창 벽이 y=0
-WX0, WX1, WZ0, WZ1 = -1.25, 0.95, 0.88, 2.18             # 창 구멍
-# 바닥, 천장
-box('floor', (RX1 - RX0, RY1 - RY0 + .4, .04), ((RX0 + RX1) / 2, (RY0 + RY1) / 2 - .2, -.02), M['floor'], 0)
-box('ceiling', (RX1 - RX0, RY1 - RY0 + .4, .04), ((RX0 + RX1) / 2, (RY0 + RY1) / 2 - .2, RH + .02), M['ceil'], 0)
-# 창 벽: 구멍 둘레 네 조각
-T_W = .18
-box('wall_win_l', (WX0 - RX0, T_W, RH), ((RX0 + WX0) / 2, T_W / 2, RH / 2), M['wall'], 0)
-box('wall_win_r', (RX1 - WX1, T_W, RH), ((WX1 + RX1) / 2, T_W / 2, RH / 2), M['wall'], 0)
-box('wall_win_b', (WX1 - WX0, T_W, WZ0), ((WX0 + WX1) / 2, T_W / 2, WZ0 / 2), M['wall'], 0)
-box('wall_win_t', (WX1 - WX0, T_W, RH - WZ1), ((WX0 + WX1) / 2, T_W / 2, (WZ1 + RH) / 2), M['wall'], 0)
-box('wall_left', (T_W, RY1 - RY0, RH), (RX0 - T_W / 2, (RY0 + RY1) / 2, RH / 2), M['wall'], 0)
-box('wall_right', (T_W, RY1 - RY0, RH), (RX1 + T_W / 2, (RY0 + RY1) / 2, RH / 2), M['wall'], 0)
-box('wall_back', (RX1 - RX0, T_W, RH), ((RX0 + RX1) / 2, RY0 - T_W / 2, RH / 2), M['wall'], 0)
-# 걸레받이
-for nm, sz, lc in [('base_l', (.012, RY1 - RY0, .08), (RX0 + .006, (RY0 + RY1) / 2, .04)), ('base_r', (.012, RY1 - RY0, .08), (RX1 - .006, (RY0 + RY1) / 2, .04)),
-                   ('base_w1', (WX0 - RX0, .012, .08), ((RX0 + WX0) / 2, -.006, .04)), ('base_w2', (RX1 - WX1, .012, .08), ((WX1 + RX1) / 2, -.006, .04)), ('base_w3', (WX1 - WX0, .012, .08), ((WX0 + WX1) / 2, -.006, .04))]:
-    box(nm, sz, lc, M['white'], .002)
-# 창틀 (한국식 미닫이 샷시: 두 짝)
-fw = .05
-box('sill', (WX1 - WX0 + .08, .26, .03), ((WX0 + WX1) / 2, -.02, WZ0 - .005), M['frame'], .004)
-for x in (WX0 + fw / 2, WX1 - fw / 2, (WX0 + WX1) / 2):
-    box(f'mullion{x:.2f}', (fw, .07, WZ1 - WZ0), (x, .06 if abs(x - (WX0 + WX1) / 2) > .01 else .09, (WZ0 + WZ1) / 2), M['frame'], .004)
-for z in (WZ0 + fw / 2, WZ1 - fw / 2):
-    box(f'rail{z:.2f}', (WX1 - WX0, .12, fw), ((WX0 + WX1) / 2, .07, z), M['frame'], .004)
-half = (WX1 - WX0) / 2
-plane('glass_l', half - fw * 1.5, WZ1 - WZ0 - fw * 2, (WX0 + half / 2 + fw * .25, .05, (WZ0 + WZ1) / 2), M['glass'])
-plane('glass_r', half - fw * 1.5, WZ1 - WZ0 - fw * 2, (WX1 - half / 2 - fw * .25, .1, (WZ0 + WZ1) / 2), M['glass'])
-# 방충망 쪽은 생략. 창밖 도시
-city_m = img_mat('city', T + 'city.png', emissive_main=1.6)
-plane('city', 150, 56, (-8, 70, 14), city_m)
-# 창밖 가까운 건물 벽 (옆 건물), 창 아래 난간
-box('railing', (WX1 - WX0 + .4, .03, .03), ((WX0 + WX1) / 2, .6, WZ0 + .25), M['darkmetal'], .005)
-for x in [WX0 + i * .22 for i in range(11)]:
-    box(f'rail_bar{x:.2f}', (.015, .015, .45), (x, .6, WZ0 + .02), M['darkmetal'], .002)
+# ───────────── 벽 좌표계 ─────────────
+# 안에서 벽을 바라볼 때: o = 왼쪽 끝 바닥, r = 오른쪽, n = 방 안쪽. (u, d, z) → 세계 좌표
+WALLS = {
+    'N': (Vector((X0, Y1, 0)), Vector((1, 0, 0)), Vector((0, -1, 0)), 0.),
+    'E': (Vector((X1, Y1, 0)), Vector((0, -1, 0)), Vector((-1, 0, 0)), -math.pi / 2),
+    'S': (Vector((X1, Y0, 0)), Vector((-1, 0, 0)), Vector((0, 1, 0)), math.pi),
+    'W': (Vector((X0, Y0, 0)), Vector((0, 1, 0)), Vector((1, 0, 0)), math.pi / 2),
+}
+def wp(w, u, d, z):
+    o, r, n, _ = WALLS[w]; return o + r * u + n * d + Vector((0, 0, z))
+def wsize(w, su, sd, sz):
+    _, r, n, _ = WALLS[w]
+    return (abs(r.x) * su + abs(n.x) * sd, abs(r.y) * su + abs(n.y) * sd, sz)
+def wbox(name, w, u0, u1, d0, d1, z0, z1, m=None, bevel=.003, wset=None):
+    """벽 좌표의 상자 (u0~u1, 벽에서 d0~d1 떨어짐, z0~z1)."""
+    c = wp(w, (u0 + u1) / 2, (d0 + d1) / 2, (z0 + z1) / 2)
+    return box(name, wsize(w, abs(u1 - u0), abs(d1 - d0), abs(z1 - z0)), c, m, bevel, wset=wset)
 
-# 커튼 (오른쪽에 모아 둔 주름)
-def curtain(name, x0, x1, z0, z1, y, folds=9):
-    bm = bmesh.new(); nx, nz = 80, 30
-    verts = []
-    for j in range(nz + 1):
-        row = []
-        for i in range(nx + 1):
-            u = i / nx; x = x0 + (x1 - x0) * u; z = z0 + (z1 - z0) * j / nz
-            yy = y - .035 * math.sin(u * folds * 2 * math.pi) * (1 + .3 * math.sin(j * .4)) - .01 * math.sin(u * 37)
-            row.append(bm.verts.new((x, yy, z)))
-        verts.append(row)
-    for j in range(nz):
-        for i in range(nx): bm.faces.new((verts[j][i], verts[j][i + 1], verts[j + 1][i + 1], verts[j + 1][i]))
-    me = bpy.data.meshes.new(name); bm.to_mesh(me); o = bpy.data.objects.new(name, me); S.collection.objects.link(o)
-    o.data.materials.append(M['curtain']); so = o.modifiers.new('s', 'SOLIDIFY'); so.thickness = .004
-    for p in o.data.polygons: p.use_smooth = True
-    return o
-curtain('curtain_r', WX1 - .2, WX1 + .42, .05, RH - .06, -.08, folds=7)
-curtain('curtain_l', WX0 - .38, WX0 + .12, .05, RH - .06, -.08, folds=6)
-box('curtain_rod', (WX1 - WX0 + 1.0, .02, .02), ((WX0 + WX1) / 2, -.08, RH - .04), M['darkmetal'], .004)
+# ───────────── 바닥, 천장, 벽 ─────────────
+box('floor', (X1 - X0 + .3, Y1 - Y0 + .3, .04), ((X0 + X1) / 2, (Y0 + Y1) / 2, -.02), M['floor'], 0)
+box('ceiling', (X1 - X0 + .3, Y1 - Y0 + .3, .04), ((X0 + X1) / 2, (Y0 + Y1) / 2, H + .02), M['plaster'], 0)
+box('wall_n', (X1 - X0 + 2 * TW, TW, H), ((X0 + X1) / 2, Y1 + TW / 2, H / 2), M['wall'], 0)
+box('wall_s', (X1 - X0 + 2 * TW, TW, H), ((X0 + X1) / 2, Y0 - TW / 2, H / 2), M['wall'], 0)
+box('wall_e', (TW, Y1 - Y0, H), (X1 + TW / 2, (Y0 + Y1) / 2, H / 2), M['wall'], 0)
+# 서쪽 벽: 창 구멍 둘레 네 조각
+box('wall_w_s', (TW, WY0 - Y0, H), (X0 - TW / 2, (Y0 + WY0) / 2, H / 2), M['wall'], 0)
+box('wall_w_n', (TW, Y1 - WY1, H), (X0 - TW / 2, (WY1 + Y1) / 2, H / 2), M['wall'], 0)
+box('wall_w_b', (TW, WY1 - WY0, WZ0), (X0 - TW / 2, (WY0 + WY1) / 2, WZ0 / 2), M['wall'], 0)
+box('wall_w_t', (TW, WY1 - WY0, H - WZ1), (X0 - TW / 2, (WY0 + WY1) / 2, (WZ1 + H) / 2), M['wall'], 0)
 
-# ───────────── 책상 ─────────────
-DX0, DX1, DY0, DY1, DZ = -1.05, .55, -.74, -.06, .735
-box('desk_top', (DX1 - DX0, DY1 - DY0, .03), ((DX0 + DX1) / 2, (DY0 + DY1) / 2, DZ - .015), M['desk'], .004)
-for x in (DX0 + .05, DX1 - .05):
-    box(f'desk_leg{x:.2f}', (.05, DY1 - DY0 - .06, .025), (x, (DY0 + DY1) / 2, .0125), M['deskleg'], .003)
-    box(f'desk_post{x:.2f}', (.05, .05, DZ - .055), (x, (DY0 + DY1) / 2, (DZ - .03) / 2), M['deskleg'], .003)
-box('desk_beam', (DX1 - DX0 - .1, .04, .06), ((DX0 + DX1) / 2, DY1 - .08, DZ - .06), M['deskleg'], .003)
-# 데스크 매트
-box('deskmat', (.92, .36, .003), (-.28, -.5, DZ + .0015), noisy('felt', (.12, .13, .15), .95, 90, .08, bump=.1), .002)
+# 징두리 판벽 + 몰딩 (책장이 없는 벽 구간에만): 판, 테두리 틀, 위 가로대(chair rail), 걸레받이
+def wainscot(w, u0, u1, skip=(), top=WAIN):
+    WAIN_ = top
+    _, r, n, _ = WALLS[w]
+    wbox(f'wain_{w}_{u0:.2f}', w, u0, u1, 0, .012, 0, WAIN_, MAH_D['Z'], 0)
+    wbox(f'base_{w}_{u0:.2f}', w, u0, u1, 0, .022, 0, .14, MAH_D['X'] if abs(r.x) else MAH_D['Y'], .004)
+    wbox(f'rail_{w}_{u0:.2f}', w, u0, u1, 0, .035, WAIN_ - .03, WAIN_ + .01, MAH['X'] if abs(r.x) else MAH['Y'], .006)
+    # 판 테두리: 일정 간격의 세로 틀과 가로 틀
+    nseg = max(1, round((u1 - u0) / .62)); sw = (u1 - u0) / nseg
+    for i in range(nseg + 1):
+        u = u0 + i * sw
+        if any(a <= u <= b for a, b in skip): continue
+        wbox(f'stile_{w}_{u0:.2f}_{i}', w, max(u0, u - .03), min(u1, u + .03), .012, .024, .14, WAIN_ - .03, MAH_D['Z'], .003)
+    for z in (.2, WAIN_ - .1):
+        wbox(f'railp_{w}_{u0:.2f}_{z}', w, u0, u1, .012, .024, z - .025, z + .025, MAH_D['X'] if abs(r.x) else MAH_D['Y'], .003)
 
-# 메인 모니터 27" (16:9)
-def monitor(name, cx, cy, w, h, scr_mat, yaw=0., portrait=False, stand_h=.12):
-    from mathutils import Matrix
-    parts = []
-    pw, ph = (h, w) if portrait else (w, h)
-    zc = DZ + stand_h + ph / 2 + .03
-    parts.append(box(name + '_panel', (pw + .018, .022, ph + .018), (0, 0, 0), M['bezel'], .004))
-    parts.append(box(name + '_back', (pw * .6, .04, ph * .5), (0, .03, -ph * .08), M['black'], .02))
-    scr = plane(name + '_screen', pw, ph, (0, -.0115, 0), scr_mat)
-    parts.append(scr)
-    parts.append(box(name + '_neck', (.05, .03, stand_h + ph * .3), (0, .06, -ph / 2 - stand_h / 2 + ph * .12), M['darkmetal'], .006))
-    parts.append(box(name + '_foot', (.24, .18, .012), (0, .02, -ph / 2 - stand_h - .025), M['darkmetal'], .005))
-    root = bpy.data.objects.new(name, None); S.collection.objects.link(root)
-    for p in parts: p.parent = root
-    root.location = (cx, cy, zc); root.rotation_euler = (0, 0, yaw)
-    return root
-monitor('mon_main', -.2, -.24, .597, .336, M['screen_main'])
-monitor('mon_side', -.86, -.3, .597, .336, M['screen_side'], yaw=math.radians(28), portrait=True, stand_h=.06)
+# 천장 테두리 몰딩(크라운)
+def crown(w, u0, u1):
+    _, r, n, _ = WALLS[w]
+    ws = MAH['X'] if abs(r.x) else MAH['Y']
+    wbox(f'crown_a_{w}', w, u0, u1, 0, .07, H - .16, H, ws, .008)
+    wbox(f'crown_b_{w}', w, u0, u1, 0, .11, H - .06, H, ws, .01)
+    wbox(f'crown_c_{w}', w, u0, u1, 0, .04, H - .24, H - .16, ws, .006)
 
-# 키보드 (75%)
-kb_x, kb_y = -.25, -.55
-box('kb_case', (.33, .125, .02), (kb_x, kb_y, DZ + .012), M['darkmetal'], .004)
-for r in range(5):
-    cols = 14 if r < 4 else 9
-    for c in range(cols):
-        kw = .0175 if not (r == 4 and c == 4) else .1
-        x = kb_x - .155 + c * .0222 + (.004 * r)
-        if r == 4 and c > 4: x += .085
-        if x > kb_x + .158: continue
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(x + kw / 2 - .009, kb_y + .046 - r * .0222, DZ + .029))
-        k = bpy.context.object; k.scale = (kw, .0175, .012); bpy.ops.object.transform_apply(scale=True)
-        obj_from(k, f'key{r}_{c}', M['keycap2'] if (r == 0 and c == 0) or (r == 2 and c == 13) else M['keycap'], .0025, 2)
-# 마우스
-bpy.ops.mesh.primitive_uv_sphere_add(radius=.03, location=(.03, -.55, DZ + .012)); ms = bpy.context.object
-ms.scale = (.6, 1.05, .42); bpy.ops.object.transform_apply(scale=True); obj_from(ms, 'mouse', M['black'])
-# 와콤 판 타블렛 + 펜
-box('wacom', (.34, .22, .009), (.3, -.5, DZ + .005), M['black'], .006)
-box('wacom_area', (.24, .155, .001), (.32, -.5, DZ + .0098), mat('wacom_area', (.03, .03, .033), .7), .001)
-cyl('pen', .0055, .16, (.22, -.46, DZ + .012), M['black'], rot=(0, math.pi / 2, .4), verts=16)
-# 스탠드 조명 (왼쪽 뒤)
-lx, ly = -.58, -.14
-cyl('lamp_base', .07, .02, (lx, ly, DZ + .01), M['darkmetal'], verts=48, bevel=.004)
-a1 = cyl('lamp_arm1', .007, .42, (lx, ly + .06, DZ + .21), M['darkmetal'], rot=(math.radians(-18), 0, 0), verts=16)
-a2 = cyl('lamp_arm2', .007, .36, (lx + .0, ly - .02, DZ + .48), M['darkmetal'], rot=(math.radians(62), 0, 0), verts=16)
-hd = cyl('lamp_head', .055, .09, (lx, ly - .2, DZ + .51), M['darkmetal'], rot=(math.radians(-30), 0, 0), verts=48, r2=.022)
-bpy.ops.mesh.primitive_uv_sphere_add(radius=.022, location=(lx, ly - .225, DZ + .47)); obj_from(bpy.context.object, 'lamp_bulb', M['lampbulb']).visible_shadow = False
-hd.visible_shadow = False
-# 헤드폰 거치대와 헤드폰
-cyl('hp_base', .05, .012, (.52, -.38, DZ + .006), M['darkmetal'], verts=40)
-cyl('hp_pole', .006, .26, (.52, -.38, DZ + .14), M['darkmetal'], verts=16)
-bpy.ops.mesh.primitive_torus_add(major_radius=.085, minor_radius=.012, location=(.52, -.38, DZ + .2), rotation=(math.pi / 2, 0, math.pi / 2)); hb = bpy.context.object
-obj_from(hb, 'hp_band', M['black'])
-for sgn in (-1, 1):
-    cyl(f'hp_cup{sgn}', .045, .035, (.52, -.38 + sgn * .085, DZ + .14), M['black'], rot=(math.pi / 2, 0, 0), verts=40, bevel=.008)
-# 휴대폰, 포스트잇
-box('phone', (.075, .155, .008), (.08, -.66, DZ + .004), M['bezel'], .006).rotation_euler = (0, 0, -.3)
-box('sticky', (.05, .002, .05), (-.465, -.2555, .9), noisy('sticky', (.98, .85, .3), .8, 20, .03), .0005).rotation_euler = (0, 0, .05)
-# 머그컵
-cyl('mug', .042, .095, (-.72, -.56, DZ + .048), M['mug'], verts=48, bevel=.003)
-cyl('tea', .037, .002, (-.72, -.56, DZ + .088), M['tea'], verts=32, bevel=0)
-bpy.ops.mesh.primitive_torus_add(major_radius=.026, minor_radius=.007, location=(-.765, -.56, DZ + .05), rotation=(math.pi / 2, 0, 0)); obj_from(bpy.context.object, 'mug_handle', M['mug'])
-# 작은 화분
-cyl('pot', .05, .085, (.45, -.12, DZ + .043), M['pot'], verts=40, r2=.042, bevel=.004)
-for i in range(14):
-    a = i / 14 * math.tau + R.uniform(-.2, .2); r = R.uniform(.01, .04)
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=.03, location=(.45 + math.cos(a) * r, -.12 + math.sin(a) * r, DZ + .1 + R.uniform(0, .05)), rotation=(R.uniform(-.6, .6), R.uniform(-.6, .6), a))
-    lf = bpy.context.object; lf.scale = (1.2, .35, .12); bpy.ops.object.transform_apply(scale=True); obj_from(lf, f'leaf{i}', M['leaf'])
-# 책 몇 권 (책상 오른쪽 벽쪽)
-bx = .02
-for i in range(6):
-    th = R.uniform(.018, .035); hh = R.uniform(.19, .25)
-    box(f'book{i}', (th, .15, hh), (bx + .3, -.11, DZ + hh / 2), M['book'][i % len(M['book'])], .002); bx += th + .002
-# 책상 위 노트와 메모
-box('notebook', (.15, .21, .012), (-.6, -.42, DZ + .006), M['book'][1], .002).rotation_euler = (0, 0, .25)
-
-# ───────────── 홈랩 랙 (책상 오른쪽, 10인치 오픈 랙) ─────────────
-KX, KY = .98, -.42       # 랙 중심
-KW, KD, KH = .32, .36, .78
-U = .0445
-for sx in (-1, 1):
-    for sy in (-1, 1):
-        box(f'rack_post{sx}{sy}', (.02, .02, KH), (KX + sx * KW / 2, KY + sy * KD / 2, KH / 2 + .03), M['darkmetal'], .002)
-for z in (.03, KH + .03):
-    box(f'rack_plate{z:.2f}', (KW + .02, KD + .02, .015), (KX, KY, z), M['darkmetal'], .003)
-for sy in (-1, 1):
-    pass
-cyl('caster', .02, .02, (KX - KW / 2, KY - KD / 2, .01), M['rubber'], rot=(0, math.pi / 2, 0), verts=16)
-def rack_unit(name, u0, units, m_front, depth=.3, body=None):
-    z = .045 + u0 * U + units * U / 2
-    b = box(name, (KW - .01, depth, units * U - .003), (KX, KY - KD / 2 + depth / 2, z + .03), body or M['darkmetal'], .003)
-    f = plane(name + '_front', KW - .012, units * U - .005, (KX, KY - KD / 2 - .0015, z + .03), m_front)
-    return b, f, z + .03
-# 위에서부터: 패치 패널, 스위치, 미니PC 둘, 선반 위 NAS
-units = []
-patch = rack_unit('patch_panel', 13, 1, M['patch'], depth=.06)
-sw = rack_unit('switch', 11, 1, M['switch'], depth=.2)
-rack_unit('minipc1', 7, 2, M['minipc'], depth=.2)
-rack_unit('minipc2', 4.5, 2, M['minipc2'], depth=.2)
-rack_unit('nas', 0, 4, M['nas'], depth=.28)
-box('rack_led', (KW - .03, .008, .006), (KX, KY - KD / 2 + .02, KH + .015), emit('led_strip', (.55, .7, 1.), 6), .001)
-box('router', (.22, .14, .035), (KX - .02, KY + .02, KH + .055), M['white'], .008)
-box('router_led', (.05, .002, .004), (KX - .02, KY - .051, KH + .06), emit('router_led', (.3, 1., .5), 20), .0005)
-# 패치 케이블: 패치 패널 포트 → 스위치 포트 (짧은 고리)
-pz, sz_ = patch[2], sw[2]
-fy = KY - KD / 2 - .01
-for i in range(15):
-    t = (i + .5) / 16
-    px = KX - (KW - .012) / 2 + .0542 * (KW - .012) / 2.4 * 2 + (KW - .012) * (130 / 2400 + (2400 - 260) / 2400 * t) - .054 * (KW - .012) / 2.4 * 2
-    px = KX - (KW - .012) / 2 + (KW - .012) * (130 + (2400 - 260) / 16 * (i + .5)) / 2400
-    sx = KX - (KW - .012) / 2 + (KW - .012) * (520 + (2400 - 640) / 16 * (i + .5)) / 2400
-    c = M['cable'][[0, 0, 1, 0, 2, 0, 3, 0, 1, 4, 0, 5, 0, 2, 0][i]]
-    sag = .03 + .012 * (i % 3)
-    pts = [Vector((px, fy - .005, pz - .005)), Vector((px, fy - .035, pz - .01)), Vector(((px + sx) / 2, fy - .05 - sag, (pz + sz_) / 2 - .01)), Vector((sx, fy - .035, sz_ + .008)), Vector((sx, fy - .005, sz_))]
-    curve_tube(f'patch_cable{i}', pts, .0022, c)
-    box(f'plug_p{i}', (.008, .014, .007), (px, fy - .009, pz - .005), M['white'], .0015)
-    box(f'plug_s{i}', (.008, .014, .007), (sx, fy - .009, sz_ + .001), M['white'], .0015)
-# 전원선, 바닥 멀티탭
-box('powerstrip', (.36, .06, .04), (.6, -.25, .02), M['white'], .006)
-for i, (a, b2) in enumerate([((.98, -.3, .1), (.5, -.25, .03)), ((.95, -.25, .3), (.55, -.24, .03)), ((-.2, -.13, .75), (.62, -.25, .03)), ((-.86, -.2, .75), (.66, -.25, .03))]):
-    a, b2 = Vector(a), Vector(b2)
-    mid = (a + b2) / 2; mid.z = .02
-    curve_tube(f'power{i}', [a, Vector((a.x, a.y + .03, max(.05, a.z - .3))), mid, b2], .0035, M['blackcable'])
-
-# ───────────── 벽 장식: 액자, 선반 ─────────────
-box('frame', (.42, .02, .3), (-1.6, -.012 - .5 * 0, 1.55), M['black'], .004).rotation_euler = (0, 0, 0)
-box('shelf', (.6, .2, .02), (1.2, -.1, 1.45), M['desk'], .004)
-for i in range(7):
-    th = R.uniform(.02, .04); hh = R.uniform(.17, .24)
-    box(f'shelf_book{i}', (th, .14, hh), (.98 + i * .045, -.1, 1.46 + hh / 2), M['book'][(i + 3) % len(M['book'])], .002)
-
-# ───────────── 방 나머지: 고개를 돌리면 보이는 침대, 현관, 책장 (이름이 f_ 로 시작하면 'furn' 묶음으로 굽는다) ─────────────
-M['linen'] = noisy('linen', (.80, .78, .74), .95, 24, .06, bump=.12)
-M['duvet'] = noisy('duvet', (.22, .29, .36), .95, 18, .07, bump=.18)
-M['book2'] = [noisy(f'cbook{i}', c, .75, 30, .05, bump=.02) for i, c in enumerate([(.42, .14, .12), (.16, .22, .3), (.7, .66, .58), (.2, .28, .22), (.55, .45, .25), (.12, .12, .13), (.78, .77, .74), (.35, .3, .26), (.5, .25, .2), (.24, .3, .38), (.62, .58, .5)])]
-M['cork'] = noisy('cork', (.52, .38, .24), .9, 200, .15, bump=.3)
-M['rug'] = noisy('rug', (.50, .46, .41), 1., 120, .12, bump=.35)
-M['door'] = noisy('door', (.30, .31, .33), .45, 50, .03, metal=.4, bump=.01)
-M['tile'] = noisy('tile', (.42, .42, .41), .35, 30, .06, bump=.02)
-M['oak'] = wood('oak', (.62, .47, .32), (.44, .31, .19), (1, 20, 1), .45)
-M['wallpad'] = img_mat('wallpad', T + 'wallpad.png', emissive_main=1.4, glossy_screen=True)
-M['doorlock'] = img_mat('doorlock', T + 'doorlock.png', .35, T + 'doorlock_em.png', 6, metal=.3)
-M['lampshade'] = emit('lampshade', (1., .62, .34), 3.5)
-for i in range(3): M[f'photo{i}'] = img_mat(f'photo{i}', T + f'photo{i}.png', .5)
-
-def turn(o, r):
-    """물체 중심을 기준으로 돌린다 (box 등은 정점이 월드 좌표에 있고 원점이 0이라 그냥 돌리면 자리가 바뀐다)."""
-    from mathutils import Matrix, Euler
-    c = sum((v.co for v in o.data.vertices), Vector()) / len(o.data.vertices)
-    o.data.transform(Matrix.Translation(-c)); o.location = c; o.rotation_euler = Euler(r)
-    return o
-
-def soft_box(name, size, loc, m, r=.04, noise=0., seed=0):
-    """매트리스·베개처럼 모서리가 둥글고 표면이 살짝 울퉁불퉁한 상자."""
-    o = box(name, size, loc, m, 0)
-    sub = o.modifiers.new('sub', 'SUBSURF'); sub.levels = 2; sub.render_levels = 2
-    bv = o.modifiers.new('bevel', 'BEVEL'); bv.width = r; bv.segments = 4
-    o.modifiers.move(1, 0)
-    if noise:
-        tex = bpy.data.textures.new(name + '_n', 'CLOUDS'); tex.noise_scale = .25
-        dp = o.modifiers.new('disp', 'DISPLACE'); dp.texture = tex; dp.strength = noise; dp.mid_level = .5
-    return o
-
-def drape(name, x0, x1, y0, y1, ztop, hang, m, nx=60, ny=70, fold_seed=3):
-    """침대 위에 덮인 이불: 윗면은 평평하게 잔주름, 옆은 아래로 떨어진다."""
-    rr = random.Random(fold_seed)
-    waves = [(rr.uniform(3, 8), rr.uniform(1.5, 5), rr.uniform(0, 6), rr.uniform(.002, .006)) for _ in range(6)]
-    bm = bmesh.new(); grid = []
-    ov = hang + .06   # 옆으로 늘어진 폭
+# ───────────── 격자 천장 (coffered) ─────────────
+def coffered():
+    nx, ny = 4, 4
+    for i in range(nx + 1):
+        x = X0 + (X1 - X0) * i / nx
+        box(f'beam_x{i}', (.14, Y1 - Y0, .14), (x, (Y0 + Y1) / 2, H - .07), MAH['Y'], .01)
     for j in range(ny + 1):
-        v = j / ny; row = []
-        for i in range(nx + 1):
-            u = i / nx
-            x = (x0 - ov) + (x1 - x0 + 2 * ov) * u
-            y = y0 + (y1 - y0) * v
-            dx = max(x0 - x, 0, x - x1)   # 매트리스 밖으로 나간 거리
-            z = ztop + sum(a * math.sin(fx * x * 6.28 + fy * y * 6.28 + ph) for fx, fy, ph, a in waves)
-            if dx > 0:   # 모서리에서 둥글게 꺾여 아래로 떨어진다
-                sgn = 1 if x > x1 else -1; edge = x1 if x > x1 else x0
-                k = min(dx / .06, 1.)
-                x = edge + sgn * (.035 * math.sin(k * math.pi / 2) + .006 * math.sin(y * 40 + dx * 9))
-                z = z - .035 * (1 - math.cos(k * math.pi / 2)) - max(0., dx - .06)
-            row.append(bm.verts.new((x, y, z)))
-        grid.append(row)
-    for j in range(ny):
-        for i in range(nx): bm.faces.new((grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]))
-    me = bpy.data.meshes.new(name); bm.to_mesh(me); o = bpy.data.objects.new(name, me); S.collection.objects.link(o)
-    o.data.materials.append(m); so = o.modifiers.new('s', 'SOLIDIFY'); so.thickness = .025; so.offset = -1
+        y = Y0 + (Y1 - Y0) * j / ny
+        box(f'beam_y{j}', (X1 - X0, .14, .14), ((X0 + X1) / 2, y, H - .07), MAH['X'], .01)
+    # 칸마다 안쪽 작은 테 몰딩
+    for i in range(nx):
+        for j in range(ny):
+            cx = X0 + (X1 - X0) * (i + .5) / nx; cy = Y0 + (Y1 - Y0) * (j + .5) / ny
+            w = (X1 - X0) / nx - .14; d = (Y1 - Y0) / ny - .14
+            for k, (sx, sy, ox, oy) in enumerate([(w, .03, 0, d / 2 - .015), (w, .03, 0, -d / 2 + .015), (.03, d, w / 2 - .015, 0), (.03, d, -w / 2 + .015, 0)]):
+                box(f'coffer_{i}{j}{k}', (sx, sy, .035), (cx + ox, cy + oy, H - .0175), MAH_D['X'] if sx > sy else MAH_D['Y'], .004)
+coffered()
+
+# ───────────── 창 (서쪽 벽, 위아래 미닫이 6+6 칸) ─────────────
+def window():
+    x_in = X0                      # 실내 벽면
+    wy, wz = (WY0 + WY1) / 2, (WZ0 + WZ1) / 2
+    W_, H_ = WY1 - WY0, WZ1 - WZ0
+    # 창틀 깊이(벽 두께 안쪽)
+    for nm, sz, c in [('jamb_s', (TW, .05, H_), (x_in - TW / 2, WY0 + .025, wz)), ('jamb_n', (TW, .05, H_), (x_in - TW / 2, WY1 - .025, wz)),
+                      ('head', (TW, W_, .05), (x_in - TW / 2, wy, WZ1 - .025)), ('sillin', (TW, W_, .04), (x_in - TW / 2, wy, WZ0 + .02))]:
+        box('win_' + nm, sz, c, MAH['Z'] if sz[2] > .5 else MAH['Y'], .003)
+    # 실내 쪽 몰딩(케이싱)
+    cw = .1
+    box('win_casing_s', (.03, cw, H_ + cw), (x_in + .015, WY0 - cw / 2, wz + cw / 2), MAH['Z'], .006)
+    box('win_casing_n', (.03, cw, H_ + cw), (x_in + .015, WY1 + cw / 2, wz + cw / 2), MAH['Z'], .006)
+    box('win_casing_t', (.04, W_ + 2 * cw + .04, .14), (x_in + .02, wy, WZ1 + cw - .02), MAH['Y'], .008)
+    box('win_stool', (.11, W_ + .26, .035), (x_in + .04, wy, WZ0 - .0175), MAH['Y'], .008)
+    box('win_apron', (.025, W_ + .1, .09), (x_in + .012, wy, WZ0 - .08), MAH['Y'], .005)
+    # 창짝 두 개: 아래(안쪽 레일), 위(바깥 레일). 가로 2칸 × 세로 3칸 창살
+    mid = WZ0 + H_ * .5
+    sashes = [('lo', WZ0 + .02, mid + .02, x_in - .045), ('up', mid - .02, WZ1 - .02, x_in - .085)]
+    for nm, z0, z1, x in sashes:
+        sw, sh = W_ - .06, z1 - z0
+        fr = .045
+        box(f'sash_{nm}_t', (.04, sw, fr), (x, wy, z1 - fr / 2), MAH['Y'], .004)
+        box(f'sash_{nm}_b', (.04, sw, fr * 1.3), (x, wy, z0 + fr * .65), MAH['Y'], .004)
+        box(f'sash_{nm}_s', (.04, fr, sh), (x, WY0 + .03 + fr / 2, (z0 + z1) / 2), MAH['Z'], .004)
+        box(f'sash_{nm}_n', (.04, fr, sh), (x, WY1 - .03 - fr / 2, (z0 + z1) / 2), MAH['Z'], .004)
+        box(f'muntin_{nm}_v', (.03, .018, sh - 2 * fr), (x, wy, (z0 + z1) / 2), MAH['Z'], .002)
+        for k in (1, 2):
+            box(f'muntin_{nm}_h{k}', (.03, sw - 2 * fr, .018), (x, wy, z0 + fr * 1.3 + (sh - fr * 2.3) * k / 3), MAH['Y'], .002)
+        # 유리: 창짝 바깥쪽. 웹에서는 이 사각형에 빗방울 유리 셰이더를 입힌다 (glass_l = 아래, glass_r = 위)
+        g = plane('glass_l' if nm == 'lo' else 'glass_r', sw - .02, sh - .02, (x - .012, wy, (z0 + z1) / 2), M['window_glass'], rot=(math.pi / 2, 0, math.pi / 2))
+    box('sash_lock', (.03, .06, .015), (x_in - .02, wy, mid + .03), M['brass'], .004)
+    # 바깥: 비 오는 밤거리 (멀리 큰 판 하나)
+    plane('city', 150, 56, (-70, -8, 14), M['outside'], rot=(math.pi / 2, 0, math.pi / 2))
+window()
+
+wainscot('W', WY1 - Y0 + .1, Y1 - Y0 - .36)      # 창 북쪽 (랙 뒤)
+wainscot('W', WY0 - Y0 - .1, WY1 - Y0 + .1, top=WZ0 - .14)   # 창 아래
+crown('W', 0, Y1 - Y0); crown('E', 0, Y1 - Y0); crown('N', 0, X1 - X0); crown('S', 0, X1 - X0)
+wainscot('S', 2.2, 2.45); wainscot('S', 3.55, 3.64)   # 문 양옆
+
+# ───────────── 식물 ─────────────
+def succulent(name, c, s):
+    bm = bmesh.new()
+    for ring, (cnt, tilt, ln) in enumerate([(8, 60, 1.), (7, 40, .85), (5, 20, .6)]):
+        for k in range(cnt):
+            a = 2 * math.pi * (k + ring * .5) / cnt
+            g = bmesh.ops.create_cone(bm, cap_ends=True, segments=6, radius1=s * .18, radius2=s * .02, depth=s * ln)
+            vs = g['verts']
+            bmesh.ops.translate(bm, vec=Vector((0, 0, s * ln / 2)), verts=vs)
+            bmesh.ops.rotate(bm, cent=Vector(), matrix=Matrix.Rotation(rad(tilt), 3, 'X'), verts=vs)
+            bmesh.ops.rotate(bm, cent=Vector(), matrix=Matrix.Rotation(a, 3, 'Z'), verts=vs)
+    o = mesh_obj(name + '_plant', bm, [M['succulent']]); o.location = c
     for p in o.data.polygons: p.use_smooth = True
-    return o
 
-# 침대 (왼쪽 벽, 머리는 뒤쪽 벽)
-BX0, BX1, BY0, BY1 = RX0 + .02, RX0 + 1.14, RY0 + .04, RY0 + 2.12
-box('f_bed_frame', (BX1 - BX0, BY1 - BY0, .2), ((BX0 + BX1) / 2, (BY0 + BY1) / 2, .17), M['oak'], .008)
-for x in (BX0 + .05, BX1 - .05):
-    for y in (BY0 + .05, BY1 - .05): box(f'f_bed_leg{x:.1f}{y:.1f}', (.05, .05, .08), (x, y, .04), M['oak'], .004)
-box('f_headboard', (BX1 - BX0, .05, .62), ((BX0 + BX1) / 2, BY0 + .025, .55), M['oak'], .01)
-soft_box('f_mattress', (BX1 - BX0 - .04, BY1 - BY0 - .1, .2), ((BX0 + BX1) / 2, (BY0 + BY1) / 2 + .02, .37), M['linen'], .05)
-drape('f_duvet', BX0 + .02, BX1 - .02, BY0 + .62, BY1 - .1, .52, .3, M['duvet'])
-# 이불 끝을 접어 둔 단
-soft_box('f_duvet_fold', (BX1 - BX0 + .02, .22, .05), ((BX0 + BX1) / 2, BY0 + .7, .5), M['duvet'], .025, .01)
-for k, x in enumerate(((BX0 + BX1) / 2 - .24, (BX0 + BX1) / 2 + .26)):
-    turn(soft_box(f'f_pillow{k}', (.48, .3, .12), (x, BY0 + .3, .53), M['linen'], .06, .012), (math.radians(-8), 0, R.uniform(-.08, .08)))
-# 침대 옆 협탁과 작은 스탠드 (따뜻한 빛 하나 더)
-NX, NY = BX1 + .26, RY0 + .26
-box('f_nightstand', (.4, .36, .48), (NX, NY, .24), M['oak'], .008)
-box('f_nightstand_drawer', (.34, .006, .16), (NX, NY + .182, .34), M['oak'], .004)
-cyl('f_ns_knob', .012, .02, (NX, NY + .19, .34), M['metal'], rot=(math.pi / 2, 0, 0), verts=16)
-cyl('f_nlamp_base', .06, .14, (NX - .06, NY - .02, .55), M['mug'], verts=40, r2=.045, bevel=.004)
-cyl('f_nlamp_shade', .11, .15, (NX - .06, NY - .02, .69), M['lampshade'], verts=48, r2=.08, bevel=0).visible_shadow = False
-turn(box('f_ns_book', (.16, .22, .025), (NX + .08, NY + .02, .4925), M['book'][0], .002), (0, 0, .2))
-turn(box('f_ns_phone', (.07, .15, .008), (NX + .1, NY + .05, .51), M['bezel'], .006), (0, 0, -.15))
-# 침대 위 액자 두 개 (사진은 창밖 야경 사진)
-for i, (x, z, w, h) in enumerate([(BX0 + .3, 1.32, .36, .27), (BX0 + .74, 1.4, .28, .37)]):
-    box(f'f_frame{i}', (w + .03, .02, h + .03), (x, RY0 + .012, z), M['black'], .003)
-    plane(f'f_photo{i}', w, h, (x, RY0 + .0235, z), M[f'photo{i if i < 2 else 0}'], rot=(math.pi / 2, 0, math.pi))
-box('f_frame2', (.02, .44, .33), (RX0 + .012, RY0 + 2.6, 1.5), M['black'], .003)
-plane('f_photo2', .41, .30, (RX0 + .0235, RY0 + 2.6, 1.5), M['photo2'], rot=(math.pi / 2, 0, math.pi / 2))
-# 침대 위 벽 선반 (왼쪽 벽): 책 몇 권, 작은 화분, 사진 한 장
-WSY0, WSY1, WSZ = -2.95, -1.75, 1.22
-box('f_wshelf', (.18, WSY1 - WSY0, .025), (RX0 + .09, (WSY0 + WSY1) / 2, WSZ), M['oak'], .004)
-for y in (WSY0 + .15, WSY1 - .15): box(f'f_wshelf_br{y:.1f}', (.12, .02, .1), (RX0 + .06, y, WSZ - .06), M['darkmetal'], .003)
-yb = WSY0 + .06
-for k in range(7):
-    th = R.uniform(.02, .04); hh = R.uniform(.17, .23)
-    box(f'f_wbook{k}', (.14, th, hh), (RX0 + .09, yb + th / 2, WSZ + .0125 + hh / 2), M['book2'][(k * 3) % len(M['book2'])], .002); yb += th + .002
-turn(box('f_wbook_lean', (.14, .03, .21), (RX0 + .09, yb + .05, WSZ + .0125 + .1), M['book2'][4], .002), (math.radians(-18), 0, 0))
-cyl('f_wpot', .045, .08, (RX0 + .09, WSY0 + .62, WSZ + .053), M['white'], verts=32, r2=.038, bevel=.003)
-for i in range(9):   # 늘어지는 덩굴 식물
-    a = i / 9 * math.tau
-    pts = [Vector((RX0 + .09 + math.cos(a) * .02, WSY0 + .62 + math.sin(a) * .02, WSZ + .09)), Vector((RX0 + .12 + math.cos(a) * .06, WSY0 + .62 + math.sin(a) * .07, WSZ + .05)),
-           Vector((RX0 + .17 + R.uniform(0, .04), WSY0 + .62 + math.sin(a) * .1, WSZ - .1 - R.uniform(0, .25)))]
-    curve_tube(f'f_vine{i}', pts, .0025, M['leaf'], res=8)
-    for t in range(5):
-        p_ = pts[1].lerp(pts[2], t / 5) if t else pts[1]
-        bpy.ops.mesh.primitive_uv_sphere_add(radius=.018, segments=10, ring_count=6, location=p_, rotation=(R.uniform(-1, 1), R.uniform(-1, 1), R.uniform(0, 6)))
-        lf = bpy.context.object; lf.scale = (1., .6, .15); bpy.ops.object.transform_apply(scale=True); obj_from(lf, f'f_vleaf{i}_{t}', M['leaf'])
-box('f_wframe', (.02, .16, .2), (RX0 + .1, WSY1 - .22, WSZ + .1125), M['black'], .003)
-plane('f_wphoto', .13, .17, (RX0 + .1115, WSY1 - .22, WSZ + .1125), M['photo1'], rot=(math.pi / 2, 0, math.pi / 2))
-# 러그
-soft_box('f_rug', (1.5, 1.05, .012), (.05, -2.2, .006), M['rug'], .006)
+def leaf_mesh(bm, base, direction, size, up=Vector((0, 0, 1)), droop=.3):
+    """하트 모양 잎 하나(포토스): 잎자루 끝에서 direction 쪽으로."""
+    d = direction.normalized(); side = d.cross(up)
+    if side.length < 1e-4: side = Vector((1, 0, 0))
+    side.normalize(); nrm = side.cross(d).normalized()
+    pts = [(0, 0), (.35, .32), (.7, .38), (1., 0)]
+    vs = [bm.verts.new(base)]
+    for t, wv in pts[1:3]:
+        for sg in (-1, 1):
+            vs.append(bm.verts.new(base + d * (t * size) + side * (sg * wv * size * .5) - nrm * (droop * t * t * size)))
+    tip = bm.verts.new(base + d * size - nrm * (droop * size))
+    v0, l1, r1, l2, r2 = vs
+    for f in ([v0, r1, l1], [l1, r1, r2, l2], [l2, r2, tip]):
+        try: bm.faces.new(f)
+        except Exception: pass
 
-# 현관 (뒤쪽 벽): 철문, 도어락, 신발장, 월패드
-DOX0, DOX1, DOH = .3, 1.2, 2.08
-box('f_doorframe_l', (.05, .08, DOH + .05), (DOX0 - .025, RY0 + .04, (DOH + .05) / 2), M['frame'], .004)
-box('f_doorframe_r', (.05, .08, DOH + .05), (DOX1 + .025, RY0 + .04, (DOH + .05) / 2), M['frame'], .004)
-box('f_doorframe_t', (DOX1 - DOX0 + .1, .08, .05), ((DOX0 + DOX1) / 2, RY0 + .04, DOH + .025), M['frame'], .004)
-box('f_door', (DOX1 - DOX0, .05, DOH), ((DOX0 + DOX1) / 2, RY0 + .025, DOH / 2), M['door'], .006)
-for z in (.5, 1.55): box(f'f_door_rib{z}', (DOX1 - DOX0 - .16, .006, .38), ((DOX0 + DOX1) / 2, RY0 + .052, z), M['door'], .004)
-box('f_doorlock', (.075, .03, .15), (DOX1 - .12, RY0 + .065, 1.05), M['darkmetal'], .006)
-plane('f_doorlock_face', .06, .108, (DOX1 - .12, RY0 + .0805, 1.06), M['doorlock'], rot=(math.pi / 2, 0, math.pi))
-box('f_door_handle', (.13, .025, .022), (DOX1 - .17, RY0 + .1, .93), M['metal'], .008)
-box('f_door_closer', (.3, .06, .06), (DOX1 - .25, RY0 + .08, DOH - .06), M['darkmetal'], .01)
-# 현관 바닥 타일과 단 (한 단 낮은 느낌으로 가장자리에 몰딩)
-box('f_entry_tile', (DOX1 - DOX0 + .55, .7, .01), ((DOX0 + DOX1) / 2 + .2, RY0 + .35, .005), M['tile'], .002)
-box('f_entry_edge', (DOX1 - DOX0 + .55, .04, .03), ((DOX0 + DOX1) / 2 + .2, RY0 + .72, .015), M['oak'], .004)
-# 신발 두 켤레
-for k, (x, y, a) in enumerate([(.62, RY0 + .3, .1), (.74, RY0 + .32, -.05), (1.0, RY0 + .42, .3), (1.11, RY0 + .4, .2)]):
-    turn(soft_box(f'f_shoe{k}', (.1, .27, .075), (x, y, .05), M['white'] if k < 2 else M['black'], .03), (0, 0, a))
-# 신발장 (오른쪽 벽, 현관 옆)
-SX0 = RX1 - .38
-box('f_shoecab', (.36, .9, 1.0), (SX0 + .18, RY0 + .6, .52), M['white'], .006)
-for k in range(2): box(f'f_shoecab_door{k}', (.006, .44, .96), (SX0 - .003, RY0 + .375 + k * .45, .52), M['white'], .004)
-for k in range(2): box(f'f_shoecab_pull{k}', (.012, .012, .12), (SX0 - .01, RY0 + .58 + k * .04, .85), M['metal'], .003)
-box('f_tray', (.2, .14, .015), (SX0 + .17, RY0 + .5, 1.03), M['oak'], .004)
-cyl('f_keys', .015, .006, (SX0 + .15, RY0 + .48, 1.043), M['metal'], verts=16)
-# 신발장 위 코르크 보드와 꽂아 둔 메모
-box('f_cork', (.015, .6, .45), (RX1 - .008, RY0 + .6, 1.45), M['cork'], .004)
-for k, (dy, dz, w, h, a) in enumerate([(-.18, .08, .12, .16, .05), (-.02, .1, .1, .1, -.08), (.15, .06, .14, .1, .03), (-.12, -.11, .1, .13, -.04), (.1, -.1, .15, .11, .07)]):
-    pc = M['mattepaper'] if k % 2 == 0 else noisy(f'sticky{k}', [(.98, .85, .3), (.6, .8, .95), (.98, .7, .7)][k % 3], .8, 20, .03)
-    turn(box(f'f_note{k}', (.002, w, h), (RX1 - .017, RY0 + .6 + dy, 1.45 + dz), pc, .0005), (a, 0, 0))
-    cyl(f'f_pin{k}', .005, .01, (RX1 - .02, RY0 + .6 + dy, 1.45 + dz + h / 2 - .02), M['cable'][k % 6], rot=(0, math.pi / 2, 0), verts=12, bevel=.001)
-# 월패드와 스위치 (문 왼쪽)
-box('f_wallpad', (.2, .02, .14), (DOX0 - .3, RY0 + .01, 1.38), M['white'], .006)
-plane('f_wallpad_screen', .16, .1, (DOX0 - .3, RY0 + .0205, 1.385), M['wallpad'], rot=(math.pi / 2, 0, math.pi))
-box('f_lightswitch', (.08, .012, .12), (DOX0 - .3, RY0 + .006, 1.12), M['white'], .004)
-# 오른쪽 벽: 키 큰 책장
-CX0, CY0, CY1, CH = RX1 - .32, -2.05, -1.05, 1.86
-box('f_case_l', (.32, .025, CH), (CX0 + .16, CY0, CH / 2), M['oak'], .003)
-box('f_case_r', (.32, .025, CH), (CX0 + .16, CY1, CH / 2), M['oak'], .003)
-box('f_case_back', (.012, CY1 - CY0, CH), (RX1 - .008, (CY0 + CY1) / 2, CH / 2), M['oak'], .002)
-SH = [.04, .42, .8, 1.16, 1.5, CH - .012]
-for k, z in enumerate(SH): box(f'f_case_shelf{k}', (.32, CY1 - CY0, .025), (CX0 + .16, (CY0 + CY1) / 2, z), M['oak'], .003)
-for k in range(4):   # 칸마다 책을 세우고 끝에 몇 권은 눕힌다
-    z0 = SH[k] + .0125; y = CY0 + .03; nb = 0
-    while y < CY1 - .14 - (k % 2) * .25:
-        th = R.uniform(.018, .042); hh = R.uniform(.2, min(.33, SH[k + 1] - z0 - .03))
-        box(f'f_cbook{k}_{nb}', (R.uniform(.17, .23), th, hh), (CX0 + .14, y + th / 2, z0 + hh / 2), M['book2'][R.randrange(len(M['book2']))], .002)
-        y += th + .002; nb += 1
-        if R.random() < .1: y += .03
-    for j in range(R.randint(1, 3)):
-        turn(box(f'f_cflat{k}_{j}', (.2, .26, .028), (CX0 + .14, CY1 - .16, z0 + .014 + j * .03), M['book2'][R.randrange(len(M['book2']))], .002), (0, 0, R.uniform(-.1, .1)))
-# 맨 윗칸: 화분 하나, 필름 카메라, 작은 스피커
-z5 = SH[4] + .0125
-cyl('f_case_pot', .07, .12, (CX0 + .15, CY0 + .2, z5 + .06), M['pot'], verts=40, r2=.055, bevel=.004)
-for i in range(18):
-    a = i / 18 * math.tau + R.uniform(-.2, .2); r = R.uniform(.01, .05)
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=.04, location=(CX0 + .15 + math.cos(a) * r, CY0 + .2 + math.sin(a) * r, z5 + .16 + R.uniform(0, .07)), rotation=(R.uniform(-.7, .7), R.uniform(-.7, .7), a))
-    lf = bpy.context.object; lf.scale = (1.2, .35, .12); bpy.ops.object.transform_apply(scale=True); obj_from(lf, f'f_case_leaf{i}', M['leaf'])
-box('f_camera', (.13, .05, .08), (CX0 + .15, CY0 + .55, z5 + .04), M['black'], .008)
-cyl('f_camera_lens', .025, .04, (CX0 + .1, CY0 + .55, z5 + .04), M['darkmetal'], rot=(0, math.pi / 2, 0), verts=32)
-box('f_speaker', (.14, .14, .2), (CX0 + .16, CY0 + .82, z5 + .1), M['oak'], .01)
-cyl('f_speaker_cone', .04, .01, (CX0 + .085, CY0 + .82, z5 + .12), M['black'], rot=(0, math.pi / 2, 0), verts=32)
-# 벽걸이 에어컨 (오른쪽 벽 위), 천장 등(꺼짐)
-soft_box('f_aircon', (.24, .86, .28), (RX1 - .13, -1.55, 2.08), M['white'], .03)
-box('f_aircon_vent', (.01, .76, .03), (RX1 - .255, -1.55, 1.96), M['black'], .004)
-cyl('f_ceiling_light', .26, .05, (0, -1.7, RH - .025), mat('diffuser', (.92, .92, .9), .5), verts=64, bevel=.01)
-cyl('f_smoke', .05, .03, (.9, -2.6, RH - .015), M['white'], verts=32, bevel=.006)
+def pothos(name, c, vines=6, length=.7, spread=.18):
+    """화분에서 늘어지는 덩굴."""
+    bm = bmesh.new(); stems = []
+    for v in range(vines):
+        a = 2 * math.pi * v / vines + R.uniform(-.3, .3)
+        out = Vector((math.cos(a), math.sin(a), 0))
+        L = length * R.uniform(.5, 1.2)
+        pts = []
+        for k in range(9):
+            t = k / 8
+            p = c + out * (spread * min(1, t * 3) + .02) + Vector((0, 0, .03 - L * max(0, t - .15) * 1.1 + .04 * math.sin(t * 6 + v)))
+            p += Vector((math.sin(t * 5 + v) * .02, math.cos(t * 4 + v) * .02, 0))
+            pts.append(p)
+        stems.append(pts)
+        for k in range(1, 9):
+            p = pts[k]; d = (out + Vector((R.uniform(-.6, .6), R.uniform(-.6, .6), R.uniform(-.2, .5)))).normalized()
+            leaf_mesh(bm, p, d, R.uniform(.045, .07) * (1 - k * .04))
+    o = mesh_obj(name + '_leaves', bm, [M['leaf']])
+    for p in o.data.polygons: p.use_smooth = True
+    for i, pts in enumerate(stems): tube(f'{name}_stem{i}', pts, .002, M['leaf'], res=4, ring=4)
+
+def potted_pothos(name, c, r=.07, **kw):
+    cyl(name + '_pot', r, r * 1.2, c + Vector((0, 0, r * .6)), M['pot'], verts=24, r2=r * .8, bevel=.004)
+    cyl(name + '_soil', r * .92, .005, c + Vector((0, 0, r * 1.15)), M['soil'], verts=24, bevel=0)
+    pothos(name, c + Vector((0, 0, r * 1.2)), **kw)
+
+def snake_plant(name, c, r=.07):
+    cyl(name + '_pot', r, r * 1.3, c + Vector((0, 0, r * .65)), M['pot'], verts=24, r2=r * .85, bevel=.004)
+    bm = bmesh.new()
+    for k in range(9):
+        a = 2 * math.pi * k / 9 + R.uniform(-.2, .2); h = R.uniform(.25, .42); wv = R.uniform(.025, .04)
+        base = c + Vector((math.cos(a) * r * .4, math.sin(a) * r * .4, r * 1.25))
+        lean = Vector((math.cos(a), math.sin(a), 0)) * R.uniform(.02, .08)
+        side = Vector((-math.sin(a), math.cos(a), 0))
+        prev = None
+        for j in range(5):
+            t = j / 4; ww = wv * (1 - t ** 2.2) + .002
+            p = base + Vector((0, 0, h * t)) + lean * t * t
+            pair = [bm.verts.new(p - side * ww), bm.verts.new(p + side * ww)]
+            if prev: bm.faces.new([prev[0], prev[1], pair[1], pair[0]])
+            prev = pair
+    o = mesh_obj(name + '_blades', bm, [M['snake']])
+    for p in o.data.polygons: p.use_smooth = True
+    o.modifiers.new('solid', 'SOLIDIFY').thickness = .004
+
+def frame_obj(name, c, fw, fh, rot, pm, lean=0., depth=.02, mw=.018, wall_normal=None):
+    Rz = Matrix.Rotation(rot, 3, 'Z')
+    rot_e = (lean, 0, rot)
+    box(name + '_frame', (fw, depth, fh), c, MAH_D['X'], .004, rot=rot_e)
+    Rm = Euler(rot_e).to_matrix()
+    plane(name + '_art', fw - 2 * mw, fh - 2 * mw, c + Rm @ Vector((0, -depth / 2 - .001, 0)), pm, rot=(math.pi / 2 + lean, 0, rot))
+
+def keyboard(c):
+    """크림색 87키 기계식 키보드."""
+    box('kb_case', (.36, .135, .025), c + Vector((0, 0, .0125)), M['keycap2'], .006, rot=(rad(3), 0, 0))
+    kb = Batch('kb_keys', [M['keycap'], M['keycap2'], M['keycap_red']])
+    rows = [14, 14, 13, 12, 8]
+    for ri, n in enumerate(rows):
+        yy = c.y + .045 - ri * .0225
+        x = c.x - .165
+        for k in range(n):
+            wk = .019 if not (ri == 4 and k == 3) else .1
+            if ri == 3 and k == 0: wk = .04
+            mi = 2 if (ri == 0 and k == 0) else (1 if (k in (0, n - 1) or ri == 4) else 0)
+            kb.box((wk - .003, .019, .012), Vector((x + wk / 2, yy, c.z + .03 + ri * .0012)), mi=mi, tilt=(rad(3), 0))
+            x += wk
+    kb.build()
+
+# ───────────── 책장 ─────────────
+PALETTE = [(.16, .03, .02), (.20, .05, .025), (.11, .025, .02), (.03, .07, .035), (.025, .05, .03), (.03, .04, .09),
+           (.02, .03, .06), (.24, .12, .05), (.16, .08, .035), (.30, .2, .1), (.05, .03, .02), (.12, .1, .07), (.38, .3, .2), (.07, .02, .03)]
+BATCH, REG = {}, ['misc']
+def books(reg=None):
+    """구역(책장)마다 책 메시를 따로 모은다: 굽기 묶음을 구역별로 나누려고."""
+    reg = reg or REG[0]
+    if reg not in BATCH: BATCH[reg] = Batch(f'books_{reg}', [M['books']])
+    return BATCH[reg]
+
+def fill_shelf(w, u0, u1, d_back, z, z_top, decor=True, density=1.):
+    """한 칸을 책으로 채운다: 선 책 묶음, 기댄 책, 눕힌 더미, 가끔 소품."""
+    _, r, n, rot = WALLS[w]
+    u = u0 + R.uniform(.0, .03)
+    hmax = z_top - z - .015
+    while u < u1 - .03:
+        k = R.random()
+        if decor and k < .07 and u1 - u > .18:
+            used = decor_item(w, u, d_back, z, hmax)
+            u += used + R.uniform(.01, .03); continue
+        if k < .2 and u1 - u > .28:      # 눕힌 더미
+            L = R.uniform(.17, min(.27, u1 - u - .02)); zz = z; cnt = R.randint(2, 5)
+            for i in range(cnt):
+                t = R.uniform(.022, .045); dep = R.uniform(.13, .2); L2 = L * R.uniform(.82, 1.)
+                if zz + t > z + hmax: break
+                c = wp(w, u + L / 2 + R.uniform(-.01, .01), d_back + dep / 2 + R.uniform(0, .02), zz + t / 2)
+                books().box((t, dep, L2), c, rot=rot + R.uniform(-.06, .06), colour=R.choice(PALETTE), rnd=R.random(), tilt=(0, math.pi / 2))
+                zz += t
+            u += L + R.uniform(.01, .04); continue
+        # 선 책 한 묶음
+        run = R.randint(4, 14); base_h = R.uniform(.62, .95) * hmax; first = True
+        for i in range(run):
+            t = R.uniform(.016, .05); h = min(hmax, max(.12, base_h * R.uniform(.8, 1.08))); dep = R.uniform(.12, min(.22, h * .85))
+            if u + t > u1 - .005: break
+            c = wp(w, u + t / 2, d_back + dep / 2 + R.uniform(0, .025), z + h / 2)
+            books().box((t, dep, h), c, rot=rot, colour=R.choice(PALETTE), rnd=R.random())
+            u += t + (R.uniform(0, .004) if R.random() < .7 else 0)
+            first = False
+        # 끝에 기댄 책
+        if not first and R.random() < .45 * density and u1 - u > .1:
+            t = R.uniform(.02, .04); h = min(hmax * .97, R.uniform(.16, .26)); dep = R.uniform(.13, .19); a = rad(R.uniform(8, 22))
+            h = min(h, (hmax - t * math.sin(a)) / math.cos(a))
+            cu = u + t / 2 * math.cos(a) + h / 2 * math.sin(a); cz = z + t / 2 * math.sin(a) + h / 2 * math.cos(a)
+            books().box((t, dep, h), wp(w, cu, d_back + dep / 2 + .01, cz), rot=rot, colour=R.choice(PALETTE), rnd=R.random(), tilt=(0, -a))
+            u += t * math.cos(a) + h * math.sin(a)
+        u += R.uniform(.004, .05) / density
+
+DECOR = []
+def decor_item(w, u, d_back, z, hmax):
+    """선반 위 작은 소품 하나를 놓고 차지한 폭을 돌려준다."""
+    k = R.random(); _, r, n, rot = WALLS[w]
+    name = f'{REG[0]}_decor{len(DECOR)}'
+    if k < .35 and hmax > .14:                  # 작은 다육 화분
+        rr = R.uniform(.045, .06); c = wp(w, u + rr + .01, d_back + .12, z)
+        cyl(name + '_pot', rr, rr * 1.5, c + Vector((0, 0, rr * .75)), M['pot'], verts=20, r2=rr * .78)
+        succulent(name, c + Vector((0, 0, rr * 1.5)), rr * 1.1)
+        DECOR.append(name); return rr * 2 + .02
+    if k < .55 and hmax > .2:                   # 작은 액자
+        fw, fh = R.uniform(.12, .17), R.uniform(.15, .21); fh = min(fh, hmax - .01)
+        c = wp(w, u + fw / 2, d_back + .03, z + fh / 2)
+        frame_obj(name, c, fw, fh, rot, PRINTS[R.randrange(len(PRINTS))], lean=rad(-8))
+        DECOR.append(name); return fw + .01
+    if k < .7 and hmax > .2:                    # 유리 종 안의 작은 식물
+        c = wp(w, u + .06, d_back + .12, z)
+        cyl(name + '_base', .055, .02, c + Vector((0, 0, .01)), MAH_D['Z'], verts=24)
+        succulent(name, c + Vector((0, 0, .02)), .045)
+        cyl(name + '_jar', .045, .13, c + Vector((0, 0, .085)), M['glass_clear'], verts=24, bevel=0)
+        sphere(name + '_dome', .045, c + Vector((0, 0, .15)), M['glass_clear'], 16, 8, (1, 1, .9))
+        DECOR.append(name); return .13
+    if k < .85:                                 # 선물 상자 / 나무 상자
+        bw, bh = R.uniform(.12, .18), R.uniform(.05, .09)
+        c = wp(w, u + bw / 2, d_back + .1, z + bh / 2)
+        box(name + '_box', wsize(w, bw, .12, bh), c, R.choice([M['paper'], MAH['X'], M['leather']]), .004)
+        DECOR.append(name); return bw + .01
+    # 작은 탁상시계
+    c = wp(w, u + .05, d_back + .1, z)
+    cyl(name + '_clock', .045, .03, c + Vector((0, 0, .06)) + n * 0, M['brass_old'], rot=(math.pi / 2, 0, rot), verts=24)
+    cyl(name + '_face', .036, .032, c + Vector((0, 0, .06)), M['ceramic'], rot=(math.pi / 2, 0, rot), verts=24)
+    box(name + '_foot', wsize(w, .08, .04, .015), c + Vector((0, 0, .0075)), M['brass_old'], .003)
+    DECOR.append(name); return .1
+
+def bookcase(name, w, u0, u1, depth=.36, bays=3, shelves=(.86, 1.22, 1.58, 1.94, 2.3), lower=True, top=H - .24, fill=True, open_back=False):
+    """벽에 붙박은 책장: 옆판, 칸막이, 선반, 아래 수납장(문, 놋쇠 손잡이), 위 몰딩."""
+    REG[0] = name
+    _, r, n, rot = WALLS[w]
+    ws_u = MAH['X'] if abs(r.x) else MAH['Y']
+    th = .028
+    wbox(f'{name}_back', w, u0, u1, 0, .012, 0, top, MAH_D['Z'], 0)
+    posts = [u0 + (u1 - u0) * i / bays for i in range(bays + 1)]
+    for i, pu in enumerate(posts):
+        a = pu - (0 if i else 0) ; a0 = max(u0, pu - th / 2) if 0 < i < bays else (u0 if i == 0 else u1 - th)
+        wbox(f'{name}_side{i}', w, a0, a0 + th, 0, depth, 0, top, MAH['Z'], .003)
+        # 기둥 앞에 붙인 얕은 판 (깊이감)
+        wbox(f'{name}_pil{i}', w, a0 - .012, a0 + th + .012, depth, depth + .018, .1, top - .02, MAH['Z'], .004)
+    zb = .1
+    if lower:   # 아래 수납장: 조금 더 튀어나오고, 위에 상판
+        wbox(f'{name}_cab_top', w, u0, u1, 0, depth + .06, .74, .78, ws_u, .006)
+        wbox(f'{name}_plinth', w, u0, u1, depth - .02, depth + .04, 0, .1, ws_u, .004)
+        for i in range(bays):
+            a, b = posts[i] + th / 2 + .004, posts[i + 1] - th / 2 - .004
+            half = (b - a) / 2
+            for j in range(2):
+                da, db = a + j * half + .003, a + (j + 1) * half - .003
+                wbox(f'{name}_door{i}{j}', w, da, db, depth + .02, depth + .045, .11, .72, MAH['Z'], .004)
+                # 문짝 가운데 패널 (오목)
+                wbox(f'{name}_dpanel{i}{j}', w, da + .05, db - .05, depth + .045, depth + .05, .2, .63, MAH_D['Z'], .006)
+                kn = wp(w, (db - .03) if j == 0 else (da + .03), depth + .06, .46)
+                sphere(f'{name}_knob{i}{j}', .012, kn, M['brass'], 12, 8)
+        zb = .78
+    else:
+        wbox(f'{name}_plinth', w, u0, u1, depth - .03, depth, 0, .1, ws_u, .004)
+        wbox(f'{name}_bottom', w, u0, u1, 0, depth, .08, .1, ws_u, .003)
+    levels = [zb] + [z for z in shelves if z > zb + .1]
+    for z in levels[1:]:
+        wbox(f'{name}_shelf_{z:.2f}', w, u0 + .005, u1 - .005, .012, depth - .005, z - th, z, ws_u, .003)
+        wbox(f'{name}_lip_{z:.2f}', w, u0 + .005, u1 - .005, depth - .02, depth, z - th - .02, z, ws_u, .004)
+    # 위 몰딩
+    wbox(f'{name}_cornice_a', w, u0 - .02, u1 + .02, 0, depth + .05, top, top + .05, ws_u, .008)
+    wbox(f'{name}_cornice_b', w, u0 - .04, u1 + .04, 0, depth + .08, top + .05, top + .09, ws_u, .01)
+    wbox(f'{name}_frieze', w, u0, u1, depth, depth + .02, top - .12, top, ws_u, .004)
+    if fill:
+        zs = levels + [top - .12]
+        for i in range(bays):
+            a, b = posts[i] + th / 2 + .01, posts[i + 1] - th / 2 - .01
+            for z, z2 in zip(zs[:-1], zs[1:]):
+                fill_shelf(w, a, b, .02, z, z2 - th)
+    return posts
+
+# 북쪽 벽 왼쪽: 사다리 책장 N1
+N1 = bookcase('n1', 'N', 0, 1.62, bays=3)
+# 동쪽 벽 남쪽: 책장 E1 (방 뒤쪽)
+E1 = bookcase('e1', 'E', 2.12, Y1 - Y0, bays=4, lower=True)
+# 남쪽 벽: 문 오른쪽(안에서 볼 때 왼쪽) 책장 S1
+S1 = bookcase('s1', 'S', 0, 2.2, bays=4, lower=True)
+# 서쪽 벽 남쪽: 책장 W2 (창 왼쪽)
+W2 = bookcase('w2', 'W', 0, WY0 - Y0 - .14, bays=3, lower=True)
+
+# ───────────── 책상 모퉁이: 북쪽 벽 오른쪽 + 동쪽 벽 북쪽 ─────────────
+NU0 = 1.62          # 북쪽 벽에서 책상 자리가 시작하는 u
+REG[0] = 'nook'
+# 책상 위 벽: 붙박이 위 선반 두 줄 + 몰딩, 옆판
+wbox('nook_side_l', 'N', NU0, NU0 + .03, 0, .36, 0, H - .24, MAH['Z'], .003)
+for z in (1.66, 2.06):
+    wbox(f'nook_shelf_n_{z}', 'N', NU0 + .03, X1 - X0, .0, .3, z - .03, z, MAH['X'], .004)
+    wbox(f'nook_shelf_e_{z}', 'E', .3, 2.12, .0, .3, z - .03, z, MAH['Y'], .004)
+    fill_shelf('N', NU0 + .06, X1 - X0 - .32, .01, z, z + .38)
+    fill_shelf('E', .32, 2.0, .01, z, z + .38)
+    # 받침 까치발
+    for u in (NU0 + .25, NU0 + 1.2, X1 - X0 - .35):
+        wbox(f'corbel_n_{z}_{u:.2f}', 'N', u - .02, u + .02, 0, .2, z - .17, z - .03, MAH['Z'], .006)
+    for u in (.6, 1.4):
+        wbox(f'corbel_e_{z}_{u:.2f}', 'E', u - .02, u + .02, 0, .2, z - .17, z - .03, MAH['Z'], .006)
+wbox('nook_cornice_n', 'N', NU0, X1 - X0, 0, .36, H - .24, H - .19, MAH['X'], .008)
+wbox('nook_cornice_e', 'E', 0, 2.12, 0, .36, H - .24, H - .19, MAH['Y'], .008)
+wbox('nook_frieze_n', 'N', NU0, X1 - X0, .3, .36, 2.26, H - .24, MAH['X'], .004)
+wbox('nook_frieze_e', 'E', .36, 2.12, .3, .36, 2.26, H - .24, MAH['Y'], .004)
+wainscot('N', NU0 + .03, X1 - X0)
+wainscot('E', 0, 2.12)
+
+# L자 책상: 본체(북쪽 벽, x 0.0~2.0), 날개(동쪽 벽, y -0.72~-1.9)
+DZ = .76
+DESK_X0 = X0 + NU0 + .06; DESK_Y = -.74
+def desk():
+    t = .045
+    box('desk_top_n', (X1 - DESK_X0, -DESK_Y, t), ((DESK_X0 + X1) / 2, DESK_Y / 2, DZ - t / 2), MAH['X'], .008)
+    box('desk_top_e', (.7, 1.9 + DESK_Y, t), (X1 - .35, (DESK_Y - 1.9) / 2, DZ - t / 2), MAH['Y'], .008)
+    box('desk_edge_n', (X1 - DESK_X0 - .7, .025, .06), ((DESK_X0 + X1 - .7) / 2, DESK_Y + .0125, DZ - .045), MAH['X'], .008)
+    box('desk_edge_e', (.025, 1.9 + DESK_Y + .025, .06), (X1 - .7 - .0125, (DESK_Y - 1.9) / 2 + .0125, DZ - .045), MAH['Y'], .008)
+    box('desk_edge_e2', (.7, .025, .06), (X1 - .35, -1.9 - .0125, DZ - .045), MAH['X'], .008)
+    # 서랍 받침(왼쪽, 오른쪽 날개 끝)
+    def pedestal(nm, x0, x1, y0, y1, front):
+        box(nm, (x1 - x0, y1 - y0, DZ - t - .06), ((x0 + x1) / 2, (y0 + y1) / 2, (DZ - t - .06) / 2 + .06), MAH['Z'], .006)
+        box(nm + '_plinth', (x1 - x0 - .02, y1 - y0 - .02, .06), ((x0 + x1) / 2, (y0 + y1) / 2, .03), MAH_D['X'], .004)
+        hs = [.16, .2, .3]; z = DZ - t - .01
+        for i, hh in enumerate(hs):
+            z0 = z - hh
+            if front == '-y':
+                box(f'{nm}_dr{i}', (x1 - x0 - .03, .02, hh - .012), ((x0 + x1) / 2, y0 - .008, z0 + hh / 2), MAH['X'], .005)
+                box(f'{nm}_pull{i}', (.1, .015, .015), ((x0 + x1) / 2, y0 - .025, z0 + hh * .62), M['brass'], .004)
+            else:
+                box(f'{nm}_dr{i}', (.02, y1 - y0 - .03, hh - .012), (x0 - .008, (y0 + y1) / 2, z0 + hh / 2), MAH['Y'], .005)
+                box(f'{nm}_pull{i}', (.015, .1, .015), (x0 - .025, (y0 + y1) / 2, z0 + hh * .62), M['brass'], .004)
+            z = z0
+    pedestal('desk_ped_l', DESK_X0 + .02, DESK_X0 + .44, DESK_Y + .03, -.02, '-y')
+    pedestal('desk_ped_e', X1 - .66, X1 - .02, -1.88, -1.38, '-x')
+    # 모델스티 판 (가운데 뒤, 발 쪽 가림판)
+    box('desk_modesty', (X1 - DESK_X0 - .5, .02, .5), ((DESK_X0 + .44 + X1) / 2, -.05, DZ - .3), MAH_D['X'], .004)
+desk()
+
+# ───────────── 모니터 셋 (팔 거치대) ─────────────
+MON_C = Vector((.68, -.30, 1.12))     # 가운데 모니터 화면 중심
+MON_W, MON_H = .60, .34                            # 27인치 화면
+def monitor(name, center, yaw, screen_mat, w=MON_W, h=MON_H, screen_name=None):
+    """얇은 모니터. yaw는 화면이 바라보는 방향(남쪽 기준)."""
+    rotz = yaw
+    bz = .018
+    o = box(name + '_body', (w + bz * 2, .022, h + bz * 2), center, M['bezel'], .004, rot=(0, 0, rotz))
+    back = box(name + '_back', (w * .7, .04, h * .6), center + Matrix.Rotation(rotz, 3, 'Z') @ Vector((0, .03, -.02)), M['black'], .01, rot=(0, 0, rotz))
+    sc = plane(screen_name or (name + '_screen'), w, h, center + Matrix.Rotation(rotz, 3, 'Z') @ Vector((0, -.0115, 0)), screen_mat, rot=(math.pi / 2, 0, rotz))
+    return sc
+YAWS = (rad(24), 0, rad(-24))
+for i, (dx, yw) in enumerate(zip((-.645, 0, .645), YAWS)):
+    off = Matrix.Rotation(yw, 3, 'Z') @ Vector((0, 0, 0))
+    c = MON_C + Vector((dx, -abs(dx) * .42, 0))
+    nm = ['mon_side', 'mon_main', 'mon_right'][i]
+    monitor(nm, c, yw, [M['screen_side'], M['screen_main'], M['screen_right']][i], screen_name=nm + '_screen')
+# 팔 거치대: 책상 뒤 기둥 하나, 팔 셋
+POLE = Vector((MON_C.x, -.1, DZ))
+cyl('mon_pole', .018, .62, POLE + Vector((0, 0, .31)), M['stand'], verts=20)
+cyl('mon_clamp', .03, .05, POLE + Vector((0, 0, .025)), M['stand'], verts=20)
+for i, dx in enumerate((-.645, 0, .645)):
+    tgt = MON_C + Vector((dx, -abs(dx) * .42 + .06, -.02))
+    p0 = POLE + Vector((0, 0, .36))
+    tube(f'mon_arm{i}', [p0, (p0 + tgt) / 2 + Vector((0, .05, .03)), tgt], .014, M['stand'], res=6, ring=8)
+
+# 모니터 받침대 위 나무 선반(라이저)과 키보드 등
+def desk_items():
+    y = -.42
+    box('riser', (.55, .2, .02), (MON_C.x, -.17, DZ + .09), WAL['X'], .006)
+    box('riser_leg_l', (.02, .2, .09), (MON_C.x - .26, -.17, DZ + .045), WAL['Z'], .004)
+    box('riser_leg_r', (.02, .2, .09), (MON_C.x + .26, -.17, DZ + .045), WAL['Z'], .004)
+    box('deskmat', (.9, .36, .004), (MON_C.x + .05, -.47, DZ + .002), M['deskpad'], .002)
+    keyboard(Vector((MON_C.x - .06, -.47, DZ + .004)))
+    # 마우스
+    m = sphere('mouse', .032, (MON_C.x + .33, -.47, DZ + .016), M['black'], 16, 8, (1, 1.7, .5))
+    # 펼친 노트와 만년필
+    box('notebook_l', (.15, .21, .012), (MON_C.x - .62, -.5, DZ + .006), M['paper'], .002, rot=(0, rad(-3), rad(8)))
+    box('notebook_r', (.15, .21, .012), (MON_C.x - .47, -.48, DZ + .006), M['paper'], .002, rot=(0, rad(3), rad(8)))
+    box('notebook_cover', (.31, .22, .004), (MON_C.x - .545, -.49, DZ + .001), M['leather'], .002, rot=(0, 0, rad(8)))
+    cyl('pen', .006, .14, (MON_C.x - .45, -.52, DZ + .02), M['black'], rot=(0, rad(90), rad(30)), verts=12)
+    cyl('pen_nib', .004, .02, (MON_C.x - .385, -.482, DZ + .02), M['brass'], rot=(0, rad(90), rad(30)), verts=12, r2=.001)
+desk_items()
+
+# ───────────── 탁상 소품 (오른쪽 날개) ─────────────
+def bankers_lamp(c, yaw=0.):
+    """은행원 스탠드: 놋쇠 받침, 초록 유리 갓. yaw=0이면 남쪽(-y)을 본다."""
+    Rz = Matrix.Rotation(yaw, 3, 'Z'); P_ = lambda v: c + Rz @ Vector(v)
+    cyl('lamp_base', .085, .02, P_((0, 0, .01)), M['brass'], verts=40, bevel=.004)
+    cyl('lamp_base2', .06, .025, P_((0, 0, .03)), M['brass'], verts=40, r2=.045, bevel=.003)
+    cyl('lamp_stem', .012, .3, P_((0, 0, .19)), M['brass'], verts=16)
+    tube('lamp_arm', [P_((0, 0, .33)), P_((0, -.02, .38)), P_((0, -.08, .39))], .01, M['brass'], res=8, ring=8)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=False, segments=32, radius1=.075, radius2=.075, depth=.34)
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.y < -1e-4], context='VERTS')
+    bmesh.ops.solidify(bm, geom=bm.faces[:], thickness=.004)
+    sh = mesh_obj('lamp_shade', bm, [M['shade']])
+    sh.location = P_((0, -.1, .38)); sh.rotation_euler = (rad(90), 0, rad(90) + yaw); sh.scale = (1, .75, 1)
+    for p_ in sh.data.polygons: p_.use_smooth = True
+    for sx in (-1, 1):   # 갓 양 끝: 놋쇠 반원 테
+        bm = bmesh.new(); bmesh.ops.create_circle(bm, cap_ends=True, segments=32, radius=.079)
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.y < -1e-4], context='VERTS')
+        bmesh.ops.solidify(bm, geom=bm.faces[:], thickness=.006)
+        o = mesh_obj(f'lamp_cap{sx}', bm, [M['brass']]); o.location = P_((sx * .17, -.1, .38)); o.rotation_euler = (rad(90), 0, rad(90) + yaw); o.scale = (1, .75, 1)
+    sphere('lamp_bulb', .02, P_((0, -.1, .37)), M['bulb'], 12, 8)
+    tube('lamp_chain', [P_((.06, -.13, .37)), P_((.065, -.135, .3)), P_((.07, -.14, .25))], .0018, M['brass'], res=6, ring=4)
+    sphere('lamp_chain_end', .006, P_((.07, -.14, .245)), M['brass'], 8, 6)
+LAMP = Vector((X1 - .28, -1.0, DZ))
+bankers_lamp(LAMP, rad(-90))
+
+def mug(c):
+    cyl('mug', .042, .095, c + Vector((0, 0, .0475)), M['ceramic'], verts=32, bevel=.003, cap=True)
+    cyl('mug_coffee', .037, .002, c + Vector((0, 0, .085)), M['coffee'], verts=32, bevel=0)
+    tube('mug_handle', [c + Vector((.04, 0, .075)), c + Vector((.075, 0, .065)), c + Vector((.075, 0, .03)), c + Vector((.04, 0, .025))], .008, M['ceramic'], res=8, ring=8)
+    cyl('coaster', .055, .006, c + Vector((0, 0, .003)), M['leather'], verts=32)
+mug(Vector((X1 - .55, -.6, DZ)))
+# 날개 위 책 더미
+zz = DZ
+for i, (l, d, t, col) in enumerate([(.26, .19, .045, (.2, .05, .025)), (.24, .17, .04, (.03, .07, .035)), (.22, .16, .035, (.3, .2, .1))]):
+    books('desk').box((l, d, t), Vector((X1 - .22, -.28 + i * .005, zz + t / 2)), rot=rad(80 + i * 6), colour=col, rnd=.1 + i * .3)
+    zz += t
+# 노트북(닫힌 맥북 느낌 대신 반쯤 연 노트북)
+def laptop(c, yaw):
+    Rz = Matrix.Rotation(yaw, 3, 'Z')
+    box('laptop_base', (.31, .215, .012), c + Vector((0, 0, .006)), M['alu'], .004, rot=(0, 0, yaw))
+    hinge = c + Rz @ Vector((0, .1, .012))
+    lid = box('laptop_lid', (.31, .006, .2), hinge + Rz @ Matrix.Rotation(rad(-15), 3, 'X') @ Vector((0, 0, .1)), M['alu'], .003, rot=(rad(-15), 0, yaw))
+    plane('laptop_screen', .28, .175, hinge + Rz @ Matrix.Rotation(rad(-15), 3, 'X') @ Vector((0, -.0035, .1)), M['laptop_screen'], rot=(rad(90 - 15), 0, yaw))
+laptop(Vector((X1 - .4, -1.48, DZ)), rad(-75))
+
+# ───────────── 의자 ─────────────
+def chair(c, yaw):
+    Rz = Matrix.Rotation(yaw, 3, 'Z')
+    P_ = lambda v: c + Rz @ Vector(v)
+    # 다섯 갈래 받침과 바퀴
+    cyl('chair_hub', .045, .05, P_((0, 0, .1)), M['matte_black'], verts=24)
+    for k in range(5):
+        a = yaw + k * 2 * math.pi / 5
+        d = Vector((math.cos(a), math.sin(a), 0))
+        box(f'chair_leg{k}', (.3, .04, .03), c + d * .16 + Vector((0, 0, .09)), M['matte_black'], .01, rot=(0, rad(-6), a))
+        cyl(f'chair_wheel{k}', .028, .025, c + d * .31 + Vector((0, 0, .03)), M['rubber'], rot=(rad(90), 0, a + rad(90)), verts=16)
+    cyl('chair_gas', .02, .3, P_((0, 0, .27)), M['alu'], verts=16)
+    cyl('chair_gas_cover', .032, .14, P_((0, 0, .18)), M['matte_black'], verts=16)
+    box('chair_mech', (.22, .2, .05), P_((0, 0, .43)), M['matte_black'], .01, rot=(0, 0, yaw))
+    # 좌판(쿠션): 둥근 모서리 상자
+    s = box('chair_seat', (.5, .48, .08), P_((0, .0, .49)), M['fabric'], .035, rot=(rad(-2), 0, yaw), seg=4)
+    # 등받이: 살짝 뒤로 젖힌 둥근 판 + 허리 받침
+    box('chair_back', (.46, .06, .5), P_((0, -.29, .82)), M['mesh'], .03, rot=(rad(12), 0, yaw), seg=4)
+    box('chair_back_frame', (.5, .03, .54), P_((0, -.315, .82)), M['matte_black'], .015, rot=(rad(12), 0, yaw), seg=3)
+    box('chair_spine', (.06, .04, .4), P_((0, -.27, .57)), M['matte_black'], .01, rot=(rad(25), 0, yaw))
+    for sx in (-1, 1):
+        box(f'chair_arm_post{sx}', (.03, .05, .2), P_((sx * .25, .02, .6)), M['matte_black'], .008, rot=(0, 0, yaw))
+        box(f'chair_arm_pad{sx}', (.07, .26, .03), P_((sx * .255, .0, .715)), M['rubber'], .012, rot=(0, 0, yaw), seg=3)
+CHAIR = Vector((-.02, -1.3, 0))
+chair(CHAIR, rad(40))
+
+# ───────────── 서버 랙, PC 본체, 전선 ─────────────
+def server_rack(c, yaw):
+    Rz = Matrix.Rotation(yaw, 3, 'Z'); P_ = lambda v: c + Rz @ Vector(v)
+    w, d, h = .5, .5, .62
+    for nm, sz, off in [('top', (w, d, .03), (0, 0, h - .015)), ('bot', (w, d, .04), (0, 0, .07)),
+                        ('l', (.03, d, h - .05), (-w / 2 + .015, 0, h / 2 + .03)), ('r', (.03, d, h - .05), (w / 2 - .015, 0, h / 2 + .03)),
+                        ('back', (w, .02, h - .05), (0, d / 2 - .01, h / 2 + .03))]:
+        box('rack_' + nm, sz, P_(off), M['matte_black'], .006, rot=(0, 0, yaw))
+    for k, (ox, oy) in enumerate([(-1, -1), (1, -1), (-1, 1), (1, 1)]):
+        cyl(f'rack_caster{k}', .022, .03, P_((ox * .2, oy * .2, .025)), M['rubber'], rot=(rad(90), 0, yaw), verts=12)
+    # 앞쪽 장비 다섯 단 (텍스처에 LED 자리)
+    LEDS = []
+    for i in range(5):
+        z = .14 + i * .095
+        u = box(f'rack_unit{i}', (w - .07, .02, .08), P_((0, -d / 2 + .02, z + .04)), M['rack_front'], .003, rot=(0, 0, yaw))
+        # 장비 앞면에 UV를 깔아 텍스처가 보이게
+        uvl = u.data.uv_layers.new(name='UVMap')
+        for p in u.data.polygons:
+            for li in p.loop_indices:
+                co = u.data.vertices[u.data.loops[li].vertex_index].co
+                uvl.data[li].uv = (co.x / (w - .07) + .5, (co.z / .08 + .5) * .2 + i * .2)
+        for k in range(4):
+            LEDS.append((P_((.13 + k * .022, -d / 2 + .0085, z + .055)), 'blue' if k % 2 == 0 else 'green'))
+    return LEDS
+RACK_C, RACK_YAW = Vector((-1.6, -.95, 0)), rad(35)
+RACK_LEDS = server_rack(RACK_C, RACK_YAW)
+
+def pc_tower(c, yaw):
+    box('pc_case', (.21, .45, .46), c + Vector((0, 0, .25)), M['matte_black'], .01, rot=(0, 0, yaw))
+    for k in range(4):
+        cyl(f'pc_foot{k}', .015, .02, c + Matrix.Rotation(yaw, 3, 'Z') @ Vector(((k % 2 - .5) * .17, (k // 2 - .5) * .4, .01)), M['rubber'], verts=10)
+    Rz = Matrix.Rotation(yaw, 3, 'Z')
+    for k in range(3):
+        cyl(f'pc_fan{k}', .055, .01, c + Rz @ Vector((-.106, -.1 + k * .0, .12 + k * .13)), M['black'], rot=(0, rad(90), yaw), verts=24)
+    box('pc_led', (.004, .005, .3), c + Rz @ Vector((-.106, .2, .26)), M['led_blue'], 0, rot=(0, 0, yaw))
+pc_tower(Vector((X1 - .95, -1.62, .0)), rad(0))
+
+# 바닥 전선: 랙에서 책상까지 러그 가장자리를 따라 (서너 가닥 묶음)
+for k in range(3):
+    o = Vector((0, 0, .012 + k * .008)); s = Vector((k * .015, k * .01, 0))
+    tube(f'floor_cable{k}', [RACK_C + Vector((.18, -.12, .25)) + s, RACK_C + Vector((.3, -.25, .015)) + s + o, Vector((-.6, -.6, .015)) + s + o,
+                              Vector((.2, -.3, .015)) + s + o, Vector((DESK_X0 + .5, -.12, .015)) + s + o, Vector((DESK_X0 + .6, -.06, .3)) + s],
+         .006, M['cable_blue'] if k == 1 else M['cable'], res=10, ring=6)
+
+# ───────────── 러그, 사다리 ─────────────
+def rug(c, w, d, yaw):
+    bm = bmesh.new(); bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=.5)
+    bmesh.ops.scale(bm, vec=Vector((w, d, 1)), verts=bm.verts)
+    uv = bm.loops.layers.uv.new('UVMap')
+    for f in bm.faces:
+        for l in f.loops: l[uv].uv = (l.vert.co.x / w + .5, l.vert.co.y / d + .5)
+    bmesh.ops.solidify(bm, geom=bm.faces[:], thickness=-.008)
+    o = mesh_obj('rug', bm, [M['rug']]); o.location = c + Vector((0, 0, .008)); o.rotation_euler = (0, 0, yaw)
+    Rz = Matrix.Rotation(yaw, 3, 'Z')
+    for sgn in (-1, 1):   # 술(fringe): 짧은 끈 묶음 대신 얇은 띠
+        box(f'rug_fringe{sgn}', (w * .96, .07, .004), c + Rz @ Vector((0, sgn * (d / 2 + .035), .002)), M['rug_fringe'], .001, rot=(0, 0, yaw))
+rug(Vector((.4, -1.7, 0)), 2.1, 3.0, rad(90 + 3))
+
+def ladder(top, bottom_y, x):
+    """놋쇠 레일에 걸린 굴림 사다리."""
+    L = math.hypot(top.z - .03, top.y - bottom_y); a = math.atan2(top.y - bottom_y, top.z - .03)
+    mid = Vector((x, (top.y + bottom_y) / 2, (top.z + .03) / 2))
+    for sx in (-1, 1):
+        box(f'ladder_rail{sx}', (.04, .065, L), mid + Vector((sx * .22, 0, 0)), MAH['Z'], .006, rot=(-a, 0, 0))
+    n = 8
+    for k in range(n):
+        t = (k + .7) / (n + .3)
+        p = Vector((x, bottom_y + (top.y - bottom_y) * t, .03 + (top.z - .03) * t))
+        box(f'ladder_step{k}', (.44, .09, .022), p + Vector((0, -.01, 0)), MAH['X'], .004)
+    for sx in (-1, 1):   # 위 갈고리 바퀴, 아래 바퀴
+        cyl(f'ladder_hook{sx}', .025, .02, top + Vector((sx * .22, .0, .0)), M['brass'], rot=(0, rad(90), 0), verts=16)
+        cyl(f'ladder_wheel{sx}', .03, .02, Vector((x + sx * .22, bottom_y - .02, .03)), M['brass'], rot=(0, rad(90), 0), verts=16)
+RAIL_Y, RAIL_Z = -.45, 2.32
+cyl('brass_rail', .014, 1.62, (X0 + .81, RAIL_Y, RAIL_Z), M['brass'], rot=(0, rad(90), 0), verts=16)
+for u in (.1, .81, 1.52):
+    cyl(f'rail_bracket{u}', .01, .1, (X0 + u, RAIL_Y + .05, RAIL_Z), M['brass'], rot=(rad(90), 0, 0), verts=12)
+ladder(Vector((X0 + 1.1, RAIL_Y - .02, RAIL_Z)), -1.15, X0 + 1.1)
+
+# 식물 배치: 위 선반 끝에서 늘어지는 덩굴, 책장 위, 책상 구석
+potted_pothos('pothos_nook', Vector((X1 - .18, -.15, 2.06)), r=.065, vines=7, length=.75)
+potted_pothos('pothos_n1', Vector((X0 + 1.3, -.2, H - .15)), r=.06, vines=6, length=.7)
+potted_pothos('pothos_e1', Vector((X1 - .2, -3.4, H - .15)), r=.06, vines=6, length=.7)
+snake_plant('snake_desk', Vector((X1 - .17, -1.8, DZ)), .06)
+
+# ───────────── 액자, 포스트잇 ─────────────
+# 책상 위 벽: 왼쪽 위 선반 아래 식물 그림 셋, 오른쪽 날개 위 동쪽 벽에 하나
+frame_obj('wallframe0', wp('N', X1 - X0 - .2, .012, 1.3), .2, .26, 0, PRINTS[0])
+frame_obj('wallframe1', wp('E', 1.0, .012, 1.38), .3, .38, -math.pi / 2, PRINTS[3])
+frame_obj('wallframe2', wp('E', 1.75, .012, 1.3), .18, .23, -math.pi / 2, PRINTS[4])
+frame_obj('wallframe3', wp('S', 1.0 + 1.6, .012, 1.5), .3, .4, math.pi, PRINTS[1]) if False else None
+# 포스트잇: 위 선반 앞 끝과 모니터 테두리에
+for i, (u, z) in enumerate([(NU0 + .55, 1.6), (NU0 + .95, 1.61), (NU0 + 1.4, 1.6), (NU0 + 1.75, 1.6)]):
+    plane(f'note_shelf{i}', .065, .065, wp('N', u, .302, z - .02), NOTES[i], rot=(math.pi / 2 + rad(R.uniform(-4, 4)), rad(R.uniform(-5, 5)), 0))
+plane('sticky_mon0', .05, .05, MON_C + Vector((-.25, -.0125, -.15)), NOTES[4], rot=(math.pi / 2, rad(4), 0))
+plane('note_mon1', .05, .05, MON_C + Vector((.645, -.29, .14)), NOTES[5], rot=(math.pi / 2, rad(-3), rad(24)))
+
+# ───────────── 남쪽 벽: 문과 벽등 ─────────────
+def door():
+    u0, u1 = 2.55, 3.45; dh = 2.15
+    wbox('door_leaf', 'S', u0, u1, .0, .045, 0, dh, MAH['Z'], .006)
+    for i, (a, b, z0, z1) in enumerate([(.1, .42, 1.15, 2.0), (.48, .8, 1.15, 2.0), (.1, .42, .15, 1.0), (.48, .8, .15, 1.0)]):
+        wbox(f'door_panel{i}', 'S', u0 + a, u0 + b, .045, .055, z0, z1, MAH_D['Z'], .01)
+    for i, (a, b, z0, z1, ws) in enumerate([(u0 - .1, u0, 0, dh + .1, 'Z'), (u1, u1 + .1, 0, dh + .1, 'Z'), (u0 - .1, u1 + .1, dh, dh + .12, 'X')]):
+        wbox(f'door_casing{i}', 'S', a, b, 0, .03, z0, z1, MAH[ws], .006)
+    sphere('door_knob', .028, wp('S', u1 - .08, .09, 1.0), M['brass'], 16, 10)
+    cyl('door_rose', .035, .012, wp('S', u1 - .08, .05, 1.0), M['brass'], rot=(rad(90), 0, 0), verts=20)
+door()
+def sconce(name, p, n):
+    cyl(name + '_plate', .05, .012, p, M['brass'], rot=(rad(90), 0, math.atan2(n.y, n.x) + rad(90)), verts=20)
+    tube(name + '_arm', [p, p + n * .08 + Vector((0, 0, -.02)), p + n * .14 + Vector((0, 0, .03))], .008, M['brass'], res=6, ring=6)
+    cyl(name + '_shade', .05, .1, p + n * .14 + Vector((0, 0, .1)), M['glass_clear'], verts=24, r2=.035)
+    sphere(name + '_bulb', .022, p + n * .14 + Vector((0, 0, .08)), M['bulb_dim'], 12, 8)
+sconce('sconce_s', wp('S', 2.35, .0, 1.75), Vector((0, 1, 0)))
+sconce('sconce_w', wp('W', -.74 - Y0, .0, 1.75), Vector((1, 0, 0)))
+
+
+# ───────────── 책상 왼쪽 끝 소품, 벽 쪽지 ─────────────
+def desk_left():
+    x, y = DESK_X0 + .12, -.22
+    cyl('pencup', .035, .1, (x, y, DZ + .05), M['leather'], verts=20, bevel=.003)
+    for k, (dx, dy, c) in enumerate([(.01, .005, M['black']), (-.012, .008, M['brass']), (.004, -.012, M['keycap_red']), (-.006, -.004, M['black'])]):
+        cyl(f'pencil{k}', .0045, .16, (x + dx, y + dy, DZ + .13), c, rot=(rad(dx * 300), rad(dy * 300), 0), verts=8)
+    zz = DZ
+    for i, (l, d, t, col) in enumerate([(.24, .17, .05, (.03, .04, .09)), (.22, .16, .035, (.16, .03, .02)), (.2, .14, .04, (.3, .2, .1))]):
+        books('desk').box((l, d, t), Vector((DESK_X0 + .16, -.55 + i * .004, zz + t / 2)), rot=rad(95 - i * 7), colour=col, rnd=.05 + i * .25)
+        zz += t
+    cyl('desk_succ_pot', .04, .055, (DESK_X0 + .16, -.55, zz + .0275), M['pot'], verts=20, r2=.032)
+    succulent('desk_succ', Vector((DESK_X0 + .16, -.55, zz + .055)), .05)
+desk_left()
+for i, (u, z, a) in enumerate([(NU0 + .2, 1.38, -4), (NU0 + 1.62, 1.42, 3), (NU0 + 2.05, 1.36, -2)]):
+    plane(f'note_wall{i}', .07, .07, wp('N', u, .013, z), NOTES[(i + 2) % 6], rot=(math.pi / 2, rad(a), 0))
+
+# ───────────── 남동쪽 구석: 플로어 스탠드, 둥근 탁자와 지구본 ─────────────
+def floor_lamp(c):
+    cyl('flamp_base', .14, .025, c + Vector((0, 0, .0125)), M['brass'], verts=40, bevel=.004)
+    cyl('flamp_pole', .012, 1.45, c + Vector((0, 0, .75)), M['brass'], verts=16)
+    sh = cyl('flamp_shade', .2, .28, c + Vector((0, 0, 1.52)), M['lampshade'], verts=48, r2=.17, cap=False, bevel=0)
+    sh.modifiers.new('solid', 'SOLIDIFY').thickness = .004
+    m_ = sh.data.materials[0]; nt = m_.node_tree; b_ = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+    b_.inputs['Emission Color'].default_value = (1., .7, .4, 1); b_.inputs['Emission Strength'].default_value = .35   # 안에서 비치는 빛
+    for z, r in ((1.38, .2), (1.66, .17)):
+        cyl(f'flamp_rim{z}', r + .003, .012, c + Vector((0, 0, z)), M['brass'], verts=48, cap=False, bevel=0)
+    sphere('flamp_bulb', .03, c + Vector((0, 0, 1.47)), M['bulb'], 12, 8)
+def side_table(c):
+    cyl('stable_top', .26, .03, c + Vector((0, 0, .6)), MAH['X'], verts=48, bevel=.006)
+    cyl('stable_col', .035, .5, c + Vector((0, 0, .34)), MAH['Z'], verts=20)
+    for k in range(3):
+        a = k * 2 * math.pi / 3
+        box(f'stable_foot{k}', (.22, .04, .04), c + Vector((math.cos(a) * .11, math.sin(a) * .11, .04)), MAH['X'], .008, rot=(0, 0, a))
+    # 지구본: 받침 + 자오선 고리 + 구
+    g = c + Vector((0, 0, .615))
+    cyl('globe_foot', .07, .02, g + Vector((0, 0, .01)), MAH_D['Z'], verts=24)
+    cyl('globe_stem', .012, .08, g + Vector((0, 0, .06)), M['brass'], verts=12)
+    sphere('globe', .13, g + Vector((0, 0, .24)), M['globe'], 32, 18)
+    bm = bmesh.new(); bmesh.ops.create_circle(bm, cap_ends=False, segments=48, radius=.142)
+    o = mesh_obj('globe_ring', bm, [M['brass']]); o.location = g + Vector((0, 0, .24)); o.rotation_euler = (rad(90), rad(23), 0)
+    o.modifiers.new('sk', 'SKIN')
+    me = o.data
+    for v in me.skin_vertices[0].data: v.radius = (.004, .004)
+FLAMP = Vector((1.3, -3.85, 0))
+floor_lamp(FLAMP)
+side_table(Vector((.82, -3.78, 0)))
+
+for b in BATCH.values(): b.build()
+
+# ───────────── 꼬마전구 줄 ─────────────
+BULBS = []
+def string_lights(name, pts, n, sag=.06):
+    """두 점 사이마다 처지는 전선과 전구 n개."""
+    path = []
+    for (a, b) in zip(pts[:-1], pts[1:]):
+        for k in range(12):
+            t = k / 12; p = a.lerp(b, t) - Vector((0, 0, sag * 4 * t * (1 - t)))
+            path.append(p)
+    path.append(pts[-1])
+    tube(name + '_cord', path, .0016, M['cord'], res=2, ring=4)
+    total = sum((b - a).length for a, b in zip(path[:-1], path[1:]))
+    step = total / n; acc = 0; i = 0; nextd = step / 2
+    bm = bmesh.new(); bmc = bmesh.new()
+    for a, b in zip(path[:-1], path[1:]):
+        seg = (b - a).length
+        while nextd <= acc + seg:
+            p = a.lerp(b, (nextd - acc) / seg)
+            g = bmesh.ops.create_uvsphere(bm, u_segments=8, v_segments=6, radius=.0075)
+            bmesh.ops.scale(bm, vec=Vector((1, 1, 1.25)), verts=g['verts'])
+            bmesh.ops.translate(bm, vec=p - Vector((0, 0, .013)), verts=g['verts'])
+            g2 = bmesh.ops.create_cone(bmc, cap_ends=True, segments=6, radius1=.004, radius2=.004, depth=.01)
+            bmesh.ops.translate(bmc, vec=p - Vector((0, 0, .004)), verts=g2['verts'])
+            BULBS.append(p - Vector((0, 0, .013))); nextd += step
+        acc += seg
+    o = mesh_obj(name + '_bulbs', bm, [M['bulb']])
+    for pl in o.data.polygons: pl.use_smooth = True
+    mesh_obj(name + '_sockets', bmc, [M['cord']])
+
+# N1 책장 위쪽을 가로지르고, 책상 위 선반 앞 끝, 동쪽 위 선반
+string_lights('lights_n1', [wp('N', .05, .4, 2.42), wp('N', .55, .4, 2.38), wp('N', 1.08, .4, 2.42), wp('N', 1.6, .4, 2.38)], 30, .09)
+string_lights('lights_nook', [wp('N', NU0 + .05, .33, 2.02), wp('N', NU0 + .8, .33, 2.0), wp('N', X1 - X0 - .02, .33, 2.03), wp('E', .8, .33, 2.0), wp('E', 2.1, .33, 2.02)], 38, .08)
+string_lights('lights_nook_lo', [wp('N', NU0 + .05, .33, 1.63), wp('N', X1 - X0 - .3, .33, 1.62)], 18, .05)
+string_lights('lights_e1', [wp('E', 2.15, .42, 2.42), wp('E', 3.25, .42, 2.38), wp('E', Y1 - Y0 - .05, .42, 2.42)], 26, .1)
+string_lights('lights_n1_mid', [wp('N', .03, .4, 1.98), wp('N', .56, .4, 1.92), wp('N', 1.09, .4, 1.98), wp('N', 1.6, .4, 1.92)], 24, .14)
+string_lights('lights_e1_mid', [wp('E', 2.15, .42, 1.95), wp('E', 3.25, .42, 1.9), wp('E', Y1 - Y0 - .05, .42, 1.96)], 24, .15)
 
 # ───────────── 조명 ─────────────
-W = S.world = bpy.data.worlds.new('night'); W.use_nodes = True
-W.node_tree.nodes['Background'].inputs['Color'].default_value = (.008, .01, .022, 1); W.node_tree.nodes['Background'].inputs['Strength'].default_value = 1
+W = S.world = bpy.data.worlds.new('night')
+try: W.use_nodes = True
+except Exception: pass
+bg = next(n for n in W.node_tree.nodes if n.type == 'BACKGROUND'); bg.inputs['Color'].default_value = (.004, .005, .01, 1); bg.inputs['Strength'].default_value = 1
+
 def light(name, kind, loc, rot, energy, color, size=.1, spot=None):
     ld = bpy.data.lights.new(name, kind); ld.energy = energy; ld.color = color
+    if kind in ('POINT', 'SPOT'): ld.shadow_soft_size = size
     if kind == 'AREA': ld.size = size
-    elif kind in ('POINT', 'SPOT'): ld.shadow_soft_size = size
-    if spot: ld.spot_size = spot[0]; ld.spot_blend = spot[1]
+    if spot: ld.spot_size, ld.spot_blend = spot
     o = bpy.data.objects.new(name, ld); o.location = loc; o.rotation_euler = rot; S.collection.objects.link(o)
-    o.visible_camera = False; o.visible_glossy = False; o.visible_transmission = False; return o
-# 스탠드 빛 (따뜻한 2700K)
-light('lamp_spot', 'SPOT', (lx, ly - .235, DZ + .455), (math.radians(28), 0, 0), 55, (1., .66, .38), .02, (math.radians(115), .7))
-light('lamp_fill', 'POINT', (lx, ly - .23, DZ + .5), (0, 0, 0), 4, (1., .7, .42), .04)
-# 창밖 밤하늘·도시에서 들어오는 푸른 빛
-light('sky_in', 'AREA', ((WX0 + WX1) / 2, .5, (WZ0 + WZ1) / 2 + .2), (math.radians(-90), 0, 0), 25, (.45, .55, 1.), WX1 - WX0)
-# 천장 간접등(꺼진 방의 은은한 반사광 대신 아주 약하게)
-light('room_bounce', 'AREA', (0, -1.8, RH - .05), (0, 0, 0), 1.5, (.7, .72, .9), 2.)
-# 랙 LED가 비치는 작은 빛
-light('rack_glow', 'POINT', (KX, KY - KD / 2 - .1, .5), (0, 0, 0), .6, (.4, 1., .55), .05)
-# 침대 옆 스탠드 (방 뒤쪽을 따뜻하게)
-light('nlamp', 'POINT', (NX - .06, NY - .02, .69), (0, 0, 0), 9, (1., .62, .34), .08)
-# 월패드 화면이 비치는 아주 약한 빛
-light('wallpad_glow', 'AREA', (DOX0 - .3, RY0 + .1, 1.38), (math.radians(90), 0, 0), .4, (.6, .75, 1.), .15)
-light('rack_fill', 'AREA', (KX - .45, KY - .75, .7), (math.radians(80), 0, math.radians(-40)), 4, (.55, .62, 1.), .5)
+    try: o.visible_camera = False; o.visible_glossy = False; o.visible_transmission = False
+    except Exception: pass
+    return o
+light('lamp_spot', 'SPOT', LAMP + Vector((-.1, 0, .35)), (0, rad(18), 0), 22, (1., .62, .3), .03, (rad(130), .8))
+light('lamp_shade_glow', 'POINT', LAMP + Vector((-.1, 0, .41)), (0, 0, 0), .6, (.4, 1., .4), .05)
+for i, p in enumerate(BULBS):
+    light(f'bulb{i}', 'POINT', p, (0, 0, 0), 1.6, (1., .6, .28), .01)
+light('moon', 'AREA', (X0 - .6, (WY0 + WY1) / 2, 1.6), (0, rad(-90), 0), 10, (.5, .6, 1.), 1.)
+light('street', 'SPOT', (X0 - 4, -.5, 3.5), (0, rad(-70), rad(-30)), 300, (1., .72, .4), .3, (rad(30), .6))
+light('rack_glow', 'POINT', RACK_C + Vector((.15, -.3, .4)), (0, 0, 0), .5, (.3, .55, 1.), .05)
+light('sconce_s_l', 'POINT', wp('S', 2.35, .14, 1.85), (0, 0, 0), 5, (1., .62, .32), .04)
+light('sconce_w_l', 'POINT', wp('W', -.74 - Y0, .14, 1.85), (0, 0, 0), 5, (1., .62, .32), .04)
+light('fill', 'AREA', (0, -2.0, H - .2), (0, 0, 0), 14, (1., .7, .45), 2.5)
+light('flamp_l', 'POINT', FLAMP + Vector((0, 0, 1.47)), (0, 0, 0), 25, (1., .62, .32), .08)
 
 # ───────────── 카메라 ─────────────
 cam = bpy.data.cameras.new('cam'); cam.lens = 24; cam.sensor_width = 36
-cam.dof.use_dof = True; cam.dof.aperture_fstop = 1.8
 co = bpy.data.objects.new('cam', cam); S.collection.objects.link(co); S.camera = co
-CAMS = {
-    'main': ((.32, -2.0, 1.2), (.2, -.3, .92), 1.75),
-    'rack': ((.55, -1.2, .75), (KX, KY - .1, .55), 1.0),
-    # 웹 카메라 자리에서 고개를 돌린 모습 확인용
-    'left': ((.32, -2.0, 1.2), (-1.9, -2.4, .9), 2.0),
-    'back': ((.32, -2.0, 1.2), (.4, -3.4, 1.0), 1.4),
-    'right': ((.32, -2.0, 1.2), (1.7, -2.0, 1.0), 1.4),
-    'bed': ((.2, -1.2, 2.0), (-1.3, -3.0, .4), 2.0),
-}
-pos, tgt, focus = CAMS[A['cam']]
+EYE = Vector((.55, -2.85, 1.45))
+CAMS = {'main': (EYE, Vector((.5, -.3, 1.0)), 2.1),
+        'left': (EYE, Vector((X0, -1.6, 1.3)), 2.3), 'right': (EYE, Vector((X1, -2.4, 1.2)), 1.6),
+        'back': (EYE, Vector((0, Y0, 1.3)), 1.6), 'monitor': (MON_C + Vector((0, -.55, 0)), MON_C, .55),
+        'over': (Vector((0, -3.5, 2.6)), Vector((0, -.5, .9)), 3.)}
+pos, tgt, focus = CAMS.get(A['cam'], CAMS['main'])
 co.location = pos
-d = Vector(tgt) - Vector(pos); co.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
-cam.dof.focus_distance = focus
+co.rotation_euler = (tgt - pos).to_track_quat('-Z', 'Y').to_euler()
+cam.dof.use_dof = False; cam.dof.focus_distance = focus
 
 # ───────────── 렌더 설정 ─────────────
-S.render.engine = 'CYCLES'; S.cycles.device = 'CPU'
-S.cycles.samples = int(A['samples']); S.cycles.use_denoising = True; S.cycles.denoiser = 'OPENIMAGEDENOISE'
+dev = use_gpu(S)
+S.cycles.samples = int(A['samples']); S.cycles.use_denoising = True
+try: S.cycles.denoiser = 'OPENIMAGEDENOISE'
+except Exception: pass
 S.cycles.max_bounces = 8; S.cycles.diffuse_bounces = 4; S.cycles.glossy_bounces = 3; S.cycles.transmission_bounces = 6
-S.cycles.sample_clamp_indirect = 8; S.cycles.blur_glossy = 1.0
-w, h = map(int, A['res'].split('x')); S.render.resolution_x, S.render.resolution_y = w, h; S.render.resolution_percentage = 100
+S.cycles.sample_clamp_indirect = 6; S.cycles.blur_glossy = 1.0
+S.cycles.use_light_tree = True
+w_, h_ = map(int, A['res'].split('x')); S.render.resolution_x, S.render.resolution_y = w_, h_; S.render.resolution_percentage = 100
 S.view_settings.view_transform = 'AgX'
 try: S.view_settings.look = 'AgX - Medium High Contrast'
 except Exception: pass
-S.view_settings.exposure = .3
+S.view_settings.exposure = 1.2
 S.render.filepath = A['out']; S.render.image_settings.file_format = 'PNG'
+
+apply_all()
+# 웹에 넘길 위치 정보 (meta.py가 읽는다): 랙 LED
+S['rack_leds'] = [[*p, 0 if c == 'blue' else 1] for p, c in RACK_LEDS]
+S['eye'] = list(EYE)
 if A['blend']: bpy.ops.wm.save_as_mainfile(filepath=A['blend'])
-if A.get('norender'): sys.exit(0)
-import time; t = time.time()
-bpy.ops.render.render(write_still=True)
-print('rendered in', round(time.time() - t, 1), 's ->', A['out'])
+if A['render']: bpy.ops.render.render(write_still=True)
+print('build ok', dev, len(S.objects), 'objects', len(BULBS), 'bulbs')
