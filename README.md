@@ -49,6 +49,12 @@ python pack.py                                              # 웹용으로 줄�
 
 방에 물건을 더 놓을 때는 `build.py`의 "방 나머지" 부분에 이름이 `f_`로 시작하는 물체를 더하면 `furn` 묶음으로 함께 구워집니다. 누를 수 있게 하려면 `meta.py`의 `hotspots`에 상자를 더하고 `main.js`의 `hot` 목록에 이어 붙입니다.
 
+### 화면
+
+| 첫 화면 | 모니터 속 글 목록 | 고개를 돌리면 |
+| --- | --- | --- |
+| ![](room/screens/after-home.jpg) | ![](room/screens/after-monitor.jpg) | ![](room/screens/after-back.jpg) |
+
 ### 성능
 
 - 장면은 한 프레임에 한 번만 그립니다. 빗방울 유리가 비칠 바깥(도시와 창 둘레)만 반 해상도로 따로 그리고, 유리가 화면 밖이면 건너뜁니다.
