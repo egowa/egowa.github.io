@@ -1,6 +1,6 @@
 /*
 VOICE   밤늦게 켜 둔 자기 방. 꾸밈말 없이 조용하게.
-IDEA    원룸 창가의 홈랩 책상. 랙의 패치 패널 포트 하나가 글 하나.
+IDEA    원룸 창가의 홈랩 책상. 끌어서 둘러보고, 모니터를 누르면 화면 속 글 목록.
 PICTURE Blender로 굽은 3D 방 전체가 화면. 글자는 구석에 작게만.
 COLOUR  방의 색 그대로. 글자는 흰색, 강조는 모니터 테두리의 파랑 하나.
 TYPE    프리텐다드. 기본 페이지는 34 / 19 / 17 / 14.
@@ -14,7 +14,7 @@ a{color:inherit}
 .sr:focus-within{position:fixed;left:16px;bottom:16px;width:auto;height:auto;clip:auto;z-index:20;background:#111;padding:8px 12px;border-radius:8px}
 
 /* 3D 방 */
-#room{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:pan-y}
+#room{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none;-webkit-tap-highlight-color:transparent}
 .static #room,.static .hud{display:none}
 .top{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px clamp(16px,3vw,32px);z-index:5;pointer-events:none}
 .top>*{pointer-events:auto}
@@ -22,19 +22,20 @@ a{color:inherit}
 .top nav{display:flex;gap:4px}
 .top nav a{font-size:15px;color:#cfd1d6;text-decoration:none;padding:10px 10px;border-radius:6px;text-shadow:0 1px 10px rgba(0,0,0,.7)}
 .top nav a:hover{color:#fff;background:rgba(255,255,255,.06)}
-.hint{position:fixed;left:clamp(16px,3vw,32px);bottom:clamp(16px,3vh,28px);z-index:5;font-size:15px;color:#c9cbd1;max-width:420px;line-height:1.6;text-shadow:0 1px 12px rgba(0,0,0,.8);transition:opacity .5s}
+.hint{position:fixed;left:clamp(16px,3vw,32px);bottom:clamp(16px,3vh,28px);z-index:5;font-size:15px;color:#c9cbd1;max-width:calc(100vw - 32px);line-height:1.6;text-shadow:0 1px 12px rgba(0,0,0,.8);transition:opacity .5s;margin:0}
+.hint button{font:inherit;color:inherit;background:none;border:0;padding:6px 0;cursor:pointer;text-shadow:inherit}
+.hint button:hover b{text-decoration:underline;text-underline-offset:3px}
 .hint b{color:#fff;font-weight:600}
-.reading .hint{opacity:0}
+.reading .hint{opacity:0;pointer-events:none}
 #tip{position:fixed;left:0;top:0;z-index:6;pointer-events:none;background:rgba(14,15,20,.92);border:1px solid rgba(122,162,255,.35);border-radius:8px;padding:8px 12px;font-size:15px;max-width:320px;line-height:1.45}
 #tip b{display:block;color:var(--acc);font:500 13px "JetBrains Mono",monospace;margin-bottom:2px}
-.post{position:fixed;right:clamp(16px,3vw,32px);bottom:clamp(16px,3vh,28px);z-index:6;display:flex;gap:10px;align-items:center;opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .4s .3s,transform .4s .3s}
-.reading .post{opacity:1;transform:none;pointer-events:auto}
-.post .k{display:none}
+.post{position:fixed;left:50%;bottom:clamp(14px,2.6vh,24px);z-index:6;display:flex;gap:8px;align-items:center;opacity:0;transform:translate(-50%,8px);pointer-events:none;transition:opacity .35s .25s,transform .35s .25s;max-width:calc(100vw - 24px)}
+.reading .post{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.post .pt{display:none;min-width:0;flex:1;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 10px rgba(0,0,0,.8)}
+.post .k{color:var(--acc);font:500 13px "JetBrains Mono",ui-monospace,monospace;margin-right:8px}
 .post a,.post button{font:inherit;font-size:15px;font-weight:600;border-radius:999px;padding:11px 18px;min-height:44px;cursor:pointer;text-decoration:none;border:1px solid rgba(255,255,255,.22);background:rgba(14,15,20,.7);color:var(--ink)}
 .post a{background:var(--acc);color:#0b0e1c;border-color:transparent}
 .post .ic{width:44px;padding:0;font-size:22px;line-height:1}
-.swipe{display:none}
-@media (max-aspect-ratio:23/20){.swipe{display:inline}}
 #load{position:fixed;inset:0;display:none;place-items:center;z-index:9;background:var(--bg)}
 .loading #load{display:grid}
 #load div{width:min(260px,60vw)}
@@ -57,4 +58,6 @@ a{color:inherit}
 .list .num,.list time{color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .list ol a{text-decoration:none}.list ol a:hover{color:var(--acc)}
 .list footer{margin-top:72px;padding-top:18px;border-top:1px solid #2a2c30;font-size:14px;color:var(--mute);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
-@media(max-width:600px){.hint{right:16px;font-size:14px}.post{left:16px;right:16px;justify-content:flex-end}.list li{grid-template-columns:2em minmax(0,1fr)}.list time{grid-column:2}}
+/* 휴대폰: 버튼 줄에 고른 글 제목을 함께 보인다 (모니터 속 목록에는 미리보기가 없으므로) */
+@media(max-width:820px){.post{left:12px;right:12px;transform:translateY(8px)}.reading .post{transform:none}.post .pt{display:block}.post .ic{display:none}.post #post-back{padding:11px 14px}}
+@media(max-width:600px){.hint{right:16px;font-size:14px}.drag{display:block}.dot{display:none}.list li{grid-template-columns:2em minmax(0,1fr)}.list time{grid-column:2}}

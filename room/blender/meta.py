@@ -25,5 +25,18 @@ for i in range(15):
 meta['ports'] = ports
 bl, br, tr, tl = [mathutils.Vector(p) for p in meta['switch_front']]
 meta['switch_leds'] = [[round(c, 5) for c in (bl + (br - bl) * ((520 + (2400 - 640) / 16 * (i + .5) - 30) / 2400) + (tl - bl) * (1 - 67 / 240))] for i in range(16)]
+# 눌러서 다른 페이지로 가는 물건들: 이름이 같은 접두사로 시작하는 물체를 모두 감싸는 상자 (웹 좌표)
+def bounds(*prefixes):
+    lo = [1e9] * 3; hi = [-1e9] * 3
+    dg = bpy.context.evaluated_depsgraph_get()
+    for o in bpy.data.objects:
+        if o.type != 'MESH' or not o.name.startswith(prefixes): continue
+        oe = o.evaluated_get(dg)
+        for v in oe.data.vertices:
+            p = gl(oe.matrix_world @ v.co)
+            lo = [min(a, b) for a, b in zip(lo, p)]; hi = [max(a, b) for a, b in zip(hi, p)]
+    return [lo, hi]
+meta['hotspots'] = {'bookcase': bounds('f_case', 'f_cbook', 'f_cflat', 'f_camera', 'f_speaker'), 'cork': bounds('f_cork', 'f_note', 'f_pin'),
+                    'door': bounds('f_door')}
 json.dump(meta, open(out, 'w'), indent=1)
 print(json.dumps(meta['camera']), meta['ports'][0], meta['mon_main_screen'][0])

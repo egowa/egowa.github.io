@@ -6,23 +6,23 @@
 <html lang="ko" data-assets="{{ "room/" | relURL }}">
 <head>
 {{ partial "head.html" . }}
-<meta name="claude:search" content="비 오는 밤 원룸 창가의 홈랩 책상을 3D로 보여 주는 개인 블로그 첫 화면입니다. 오른쪽 랙의 패치 패널 포트 하나가 글 하나라서, 포트를 누르면 카메라가 모니터로 다가가 그 글을 띄웁니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
-<link rel="preload" href="{{ "room/scene.json" | relURL }}" as="fetch" crossorigin>
+<meta name="claude:search" content="비 오는 밤 원룸 창가의 홈랩 책상을 3D로 보여 주는 개인 블로그 첫 화면입니다. 끌어서 방을 둘러보고, 모니터를 누르면 카메라가 다가가 화면 속 글 목록에서 키보드나 마우스로 글을 골라 들어갑니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
+{{- /* 방 파일은 app.js 를 기다리지 않고 바로 받기 시작한다 (#list 로 바로 온 경우는 받지 않음) */}}
+<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head;[['scene.json','fetch'],['room.glb','fetch'],['bake_shell.webp','image'],['bake_floor.webp','image'],['bake_desk.webp','image'],['bake_rack.webp','image'],['bake_furn.webp','image'],['bake_bed.webp','image'],['city.webp','image'],['drops.webp','image']].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f;l.crossOrigin='anonymous';h.appendChild(l)})}</script>
 {{- $css := resources.Get "css/room.css" | minify | fingerprint }}
 <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
-<script>if(location.hash==='#list')document.documentElement.classList.add('static')</script>
 </head>
 <body>
-<canvas id="room" aria-label="비 오는 밤, 창가 책상과 홈랩 랙이 있는 방. 랙의 패치 패널 포트 하나가 글 하나예요."></canvas>
+<canvas id="room" tabindex="-1" aria-label="비 오는 밤, 창가 책상과 홈랩 랙이 있는 원룸. 끌어서 둘러보고, 모니터를 누르면 글 목록이 떠요."></canvas>
 <div class="hud">
   <header class="top">
     <a class="mark" href="{{ "" | relURL }}">egowa</a>
     <nav aria-label="사이트"><a href="#list" id="to-list">글 목록</a><a href="{{ "about/" | relURL }}">소개</a><a href="{{ "index.xml" | relURL }}">RSS</a><a href="{{ site.Params.github }}">GitHub</a></nav>
   </header>
-  <p class="hint">오른쪽 랙의 <b>패치 패널 포트 하나가 글 하나</b>예요. 포트를 눌러 보세요.<span class="swipe"> 옆으로 밀면 방을 둘러볼 수 있어요.</span></p>
+  <p class="hint"><button type="button" id="hint-open"><b>모니터</b>를 누르면 글 목록이 떠요</button><span class="drag"><span class="dot" aria-hidden="true"> · </span>끌어서 방을 둘러볼 수 있어요</span></p>
   <div id="tip" hidden><b></b><span></span></div>
-  <div class="post" aria-live="polite"><span class="k" id="post-k"></span><span class="sr" id="post-t"></span><button type="button" class="ic" id="post-prev" aria-label="왼쪽 포트의 글">‹</button><button type="button" class="ic" id="post-next" aria-label="오른쪽 포트의 글">›</button><button type="button" id="post-back">돌아가기</button><a id="post-a" href="#">글 읽기</a></div>
-  <nav class="sr" id="index" aria-label="모든 글 (포트 순서)">{{ range $i, $p := $posts }}<a href="{{ .RelPermalink }}" data-i="{{ $i }}">No.{{ sub $n $i }} {{ .Title }}</a>{{ end }}</nav>
+  <div class="post" aria-live="polite"><button type="button" id="post-back" aria-label="방으로 돌아가기"><span aria-hidden="true">←</span> 방으로</button><span class="pt"><span class="k" id="post-k"></span><span id="post-t"></span></span><button type="button" class="ic" id="post-prev" aria-label="위 글">↑</button><button type="button" class="ic" id="post-next" aria-label="아래 글">↓</button><a id="post-a" href="#">글 읽기</a></div>
+  <nav class="sr" id="index" aria-label="모든 글 (모니터 목록 순서)">{{ range $i, $p := $posts }}<a href="{{ .RelPermalink }}" data-i="{{ $i }}">No.{{ sub $n $i }} {{ .Title }}</a>{{ end }}</nav>
 </div>
 <div id="load" role="status"><div><p>방 불을 켜는 중</p><span><i></i></span></div></div>
 
@@ -39,10 +39,7 @@
   </main>
 </div>
 <script type="application/json" id="posts-data">{{ $data | jsonify | safeJS }}</script>
-<script>
-document.getElementById('to-list').addEventListener('click', e => { e.preventDefault(); document.documentElement.classList.add('static'); history.replaceState(null, '', '#list'); scrollTo(0, 0); });
-document.getElementById('to-room').addEventListener('click', e => { if (location.hash === '#list') { e.preventDefault(); history.replaceState(null, '', location.pathname); location.reload(); } });
-</script>
+<script type="application/json" id="links-data">{{ dict "tags" ("tags/" | relURL) "about" ("about/" | relURL) | jsonify | safeJS }}</script>
 <script src="{{ "room/app.js" | relURL }}" defer></script>
 </body>
 </html>

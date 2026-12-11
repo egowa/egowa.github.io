@@ -27,7 +27,14 @@ def main_screen():
     d.text((24, 10), '1  2  3  4', font=m(22), fill=(140, 150, 170))
     d.text((W - 300, 10), '02:14   ▮▮▮ 84%', font=m(22), fill=(170, 180, 200))
     # 브라우저 창
-    page = Image.open(T + 'screen_main_raw.png').resize((1640, 923))
+    # 브라우저 안 페이지: 웹에서 실제로 그리는 글 목록 화면을 찍어 둔 그림이 있으면 쓰고, 없으면 비슷한 밝기의 대강 그림
+    if _os.path.exists(T + 'screen_main_raw.png'): page = Image.open(T + 'screen_main_raw.png').convert('RGB').resize((1640, 923))
+    else:
+        page = Image.new('RGB', (1640, 923), (19, 20, 22)); pd = ImageDraw.Draw(page)
+        pd.rectangle([0, 0, 1640, 60], fill=(28, 29, 33))
+        for i in range(13):
+            y = 150 + i * 56; pd.rectangle([120, y, 120 + rnd.randint(380, 760), y + 18], fill=(150, 152, 158) if i else (230, 230, 232))
+            pd.rectangle([1050, y, 1050 + rnd.randint(200, 420), y + 14], fill=(90, 92, 98))
     x0, y0 = 70, 84
     d.rounded_rectangle([x0 - 3, y0 - 3, x0 + 1640 + 3, y0 + 923 + 3], 14, outline=(122, 162, 255), width=3)
     im.paste(page, (x0, y0))
@@ -189,11 +196,34 @@ def droplets():
         d.ellipse([x - 7, y + L - 8, x + 7, y + L + 8], fill=255)
     im.filter(ImageFilter.GaussianBlur(1.2)).save(T + 'droplets.png')
 
+# ── 방 뒤쪽 소품: 월패드 화면, 도어락, 액자 사진 (창밖 도시 그림에서 잘라 쓴다) ──
+def extras():
+    im = Image.new('RGB', (640, 400), (10, 14, 22)); d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, 640, 54], fill=(18, 28, 46)); d.text((24, 27), '12.11  02:14', font=m(28, True), fill=(190, 210, 240), anchor='lm')
+    d.text((40, 150), '22.5°', font=f('SemiBold', 110), fill=(220, 232, 250))
+    d.text((44, 285), '실내 온도   습도 41%', font=f('Medium', 30), fill=(130, 150, 180))
+    for i, t in enumerate(['조명', '난방', '환기']):
+        d.rounded_rectangle([400, 90 + i * 96, 610, 170 + i * 96], 14, fill=(24, 36, 58)); d.text((505, 130 + i * 96), t, font=f('Medium', 30), fill=(170, 190, 220), anchor='mm')
+    im.save(T + 'wallpad.png')
+    im = Image.new('RGB', (200, 360), (16, 16, 18)); em = Image.new('RGB', (200, 360), (0, 0, 0)); d, e = ImageDraw.Draw(im), ImageDraw.Draw(em)
+    for r in range(4):
+        for c in range(3):
+            x, y = 40 + c * 60, 70 + r * 62
+            d.rounded_rectangle([x - 18, y - 18, x + 18, y + 18], 6, fill=(30, 30, 34)); d.text((x, y), '123456789*0#'[r * 3 + c], font=m(26), fill=(70, 72, 80), anchor='mm')
+    e.ellipse([92, 318, 108, 334], fill=(60, 140, 255)); im.save(T + 'doorlock.png'); em.save(T + 'doorlock_em.png')
+    city_im = Image.open(T + 'city.png')
+    for i, box_ in enumerate([(1200, 900, 2400, 1800), (3900, 1100, 4700, 2100), (300, 1300, 1500, 2200)]):
+        ph = city_im.crop(box_).resize((600, int(600 * (box_[3] - box_[1]) / (box_[2] - box_[0]))))
+        from PIL import ImageEnhance
+        ph = ImageEnhance.Brightness(ph).enhance(1.25)
+        im = Image.new('RGB', (ph.width + 80, ph.height + 80), (236, 234, 228)); im.paste(ph, (40, 40)); im.save(T + f'photo{i}.png')
+
 import sys
 if 'drops' in sys.argv: droplets()
+elif 'extras' in sys.argv: extras()
 elif 'city' in sys.argv: city()
 else:
     main_screen(); side_screen(); patch_panel(); switch()
     box_front('minipc', 'pve-01', 1000, 300); box_front('minipc2', 'pve-02', 1000, 300); box_front('nas', 'nas', 1400, 520, slots=4)
-    city()
+    city(); extras()
 print('ok')
