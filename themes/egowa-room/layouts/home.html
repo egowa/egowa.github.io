@@ -6,14 +6,15 @@
 <html lang="ko" data-assets="{{ "room/" | relURL }}">
 <head>
 {{ partial "head.html" . }}
-<meta name="claude:search" content="비 오는 밤 원룸 창가의 홈랩 책상을 3D로 보여 주는 개인 블로그 첫 화면입니다. 끌어서 방을 둘러보고, 모니터를 누르면 카메라가 다가가 화면 속 글 목록에서 키보드나 마우스로 글을 골라 들어갑니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
-{{- /* 방 파일은 app.js 를 기다리지 않고 바로 받기 시작한다 (#list 로 바로 온 경우는 받지 않음) */}}
-<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head;[['scene.json','fetch'],['room.glb','fetch'],['bake_shell.webp','image'],['bake_floor.webp','image'],['bake_desk.webp','image'],['bake_rack.webp','image'],['bake_furn.webp','image'],['bake_bed.webp','image'],['city.webp','image'],['drops.webp','image']].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f;l.crossOrigin='anonymous';h.appendChild(l)})}</script>
+<meta name="claude:search" content="비 오는 밤, 책장으로 둘러싼 서재의 모퉁이 책상을 3D로 보여 주는 개인 블로그 첫 화면입니다. 끌어서 방을 둘러보고, 모니터를 누르면 카메라가 다가가 화면 속 글 목록에서 키보드나 마우스로 글을 골라 들어갑니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
+{{- /* 방 파일은 app.js 를 기다리지 않고 바로 받기 시작한다 (#list 로 바로 온 경우는 받지 않음). 구운 텍스처 목록은 scene.json 에서 */}}
+{{- $scene := os.ReadFile "themes/egowa-room/static/room/scene.json" | transform.Unmarshal -}}
+<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head,m=matchMedia('(pointer: coarse)').matches||Math.min(screen.width,screen.height)<700;[['scene.json','fetch'],['room.glb','fetch'],{{ range $scene.bake_groups }}['bake_{{ . }}'+({{ if in ($scene.mobile_tex | default slice) . }}m{{ else }}false{{ end }}?'_m':'')+'.webp','image'],{{ end }}['city.webp','image'],['drops.webp','image']].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f;l.crossOrigin='anonymous';h.appendChild(l)})}</script>
 {{- $css := resources.Get "css/room.css" | minify | fingerprint }}
 <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
 </head>
 <body>
-<canvas id="room" tabindex="-1" aria-label="비 오는 밤, 창가 책상과 홈랩 랙이 있는 원룸. 끌어서 둘러보고, 모니터를 누르면 글 목록이 떠요."></canvas>
+<canvas id="room" tabindex="-1" aria-label="비 오는 밤, 책장으로 둘러싼 서재의 모퉁이 책상. 끌어서 둘러보고, 모니터를 누르면 글 목록이 떠요."></canvas>
 <canvas id="screen-hd" aria-hidden="true"></canvas>
 <div class="hud">
   <header class="top">

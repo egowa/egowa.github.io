@@ -1,4 +1,4 @@
-// egowa — 원룸 창가 홈랩 책상. Blender에서 구운 방을 불러오고, 화면·LED·빗방울만 실시간으로 그린다.
+// egowa — 밤의 서재. 책장으로 둘러싼 모퉁이 책상. Blender에서 구운 방을 불러오고, 화면·LED·빗방울만 실시간으로 그린다.
 //
 // 성능 원칙
 //  - 장면은 한 번만 그린다. 빗방울 유리가 비칠 바깥(도시+창 둘레)만 반 해상도로 따로 그리고, 유리가 화면에 없으면 건너뛴다.
@@ -81,11 +81,14 @@ async function boot() {
   manager.onProgress = (_, done, total) => { bar.style.width = `${Math.round(done / total * 100)}%`; };
   const tl = new TextureLoader(manager);
   const loadTex = (name, flip = false, srgb = true) => new Promise((res, rej) => tl.load(ASSETS + name, t => { t.flipY = flip; t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace; t.anisotropy = ANISO; res(t); }, undefined, rej));
-  const GROUPS = meta.bake_groups || ['shell', 'floor', 'desk', 'rack', 'furn', 'bed'];
+  const GROUPS = meta.bake_groups || ['shell', 'floor', 'desk'];
+  // 휴대폰(터치 위주이거나 화면이 작은 기기)은 4096 라이트맵 대신 절반 크기 판을 받는다 (첫 화면 미리 받기와 같은 규칙)
+  const SMALL = matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
+  const texName = g => (SMALL && (meta.mobile_tex || []).includes(g)) ? `bake_${g}_m.webp` : `bake_${g}.webp`;
   const loader = new GLTFLoader(manager); loader.setMeshoptDecoder(MeshoptDecoder);
   const [gltf, tCity, tDrops, ...tBaked] = await Promise.all([
     loader.loadAsync(ASSETS + 'room.glb'), loadTex('city.webp', true), loadTex('drops.webp', true, false),
-    ...GROUPS.map(g => loadTex(`bake_${g}.webp`))
+    ...GROUPS.map(g => loadTex(texName(g)))
   ]);
   tDrops.wrapS = tDrops.wrapT = RepeatWrapping; tDrops.anisotropy = 1;
   const baked = Object.fromEntries(GROUPS.map((g, i) => ['baked_' + g, tBaked[i]]));
@@ -118,7 +121,8 @@ async function boot() {
   const mainCv = document.createElement('canvas'); mainCv.width = 1600; mainCv.height = 900;
   const mainTex = new CanvasTexture(mainCv); mainTex.colorSpace = SRGBColorSpace; mainTex.anisotropy = ANISO;
   const mainMesh = quad(meta.mon_main_screen, new MeshBasicMaterial({ map: mainTex }));
-  const sideCv = document.createElement('canvas'); sideCv.width = 540; sideCv.height = 960;
+  const sq = meta.mon_side_screen.map(V), sideWide = sq[0].distanceTo(sq[1]) > sq[0].distanceTo(sq[3]);   // 가로 모니터인지
+  const sideCv = document.createElement('canvas'); sideCv.width = sideWide ? 960 : 540; sideCv.height = sideWide ? 540 : 960;
   const sideTex = new CanvasTexture(sideCv); sideTex.colorSpace = SRGBColorSpace; sideTex.anisotropy = ANISO;
   const sideMesh = quad(meta.mon_side_screen, new MeshBasicMaterial({ map: sideTex }));
   // 화면을 아주 살짝 앞으로 (구운 화면과 겹쳐 깜빡이지 않게)
@@ -165,11 +169,13 @@ async function boot() {
 
   /* ───────── 스위치 LED: 점 하나짜리 그리기 한 번 ───────── */
   const ledTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.2, 'rgba(255,255,255,.8)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new CanvasTexture(c); })();
-  const ledGeo = new BufferGeometry();
-  ledGeo.setAttribute('position', new Float32BufferAttribute(meta.switch_leds.flatMap(p => [p[0], p[1], p[2] + .004]), 3));
-  const ledBase = meta.switch_leds.map((_, i) => i < 15 ? [.43, 1, .56] : [1, .75, .29]);
+  // 랙 장비 LED (파랑 0, 초록 1). 예전 장면 파일(switch_leds)도 읽는다
+  const ledGeo = new BufferGeometry(), eyeP = V(meta.camera.pos);
+  const LEDS = meta.leds || meta.switch_leds.map((p, i) => [...p, i < 15 ? 1 : 2]);
+  ledGeo.setAttribute('position', new Float32BufferAttribute(LEDS.flatMap(p => { const v = V(p.slice(0, 3)); return v.addScaledVector(eyeP.clone().sub(v).normalize(), .004).toArray(); }), 3));
+  const ledBase = LEDS.map(p => [[.25, .55, 1], [.35, 1, .5], [1, .75, .29]][p[3]] || [.35, 1, .5]);
   const ledCol = new Float32BufferAttribute(ledBase.flat(), 3); ledGeo.setAttribute('color', ledCol);
-  const leds = new Points(ledGeo, new PointsMaterial({ map: ledTex, size: .012, vertexColors: true, blending: AdditiveBlending, depthWrite: false, transparent: true }));
+  const leds = new Points(ledGeo, new PointsMaterial({ map: ledTex, size: .01, vertexColors: true, blending: AdditiveBlending, depthWrite: false, transparent: true }));
   leds.matrixAutoUpdate = false; scene.add(leds);
 
   /* ───────── 후처리: 장면 → 밝은 곳 1/4 · 1/8 번짐 → 합성(비네팅, 필름 입자, sRGB) ───────── */
@@ -350,13 +356,16 @@ async function boot() {
   const domains = ['github.com', 'nixos.org', 'tailscale.com', 'jellyfin.home', 'cache.nixos.org', 'archlinux.org', 'hub.docker.com', 'gohugo.io'];
   for (let i = 0; i < 26; i++) term.push(`02:${String(10 + (i >> 2)).padStart(2, '0')}:${String((i * 7) % 60).padStart(2, '0')} query ${domains[i % 6]} A`);
   function drawSide() {
-    const x = sideCv.getContext('2d'), w = sideCv.width, h = sideCv.height, s = w / 720;
+    // 세로 모니터면 720×1280, 가로 모니터면 1280×720 좌표계에 터미널 한 장
+    const W = sideWide ? 1280 : 720, H = sideWide ? 720 : 1280;
+    const x = sideCv.getContext('2d'), s = sideCv.width / W;
     x.setTransform(s, 0, 0, s, 0, 0);
-    x.fillStyle = '#0e0f13'; x.fillRect(0, 0, 720, 1280);
-    x.strokeStyle = '#7aa2ff'; x.lineWidth = 2; roundRect(x, 12, 40, 696, 1220, 10); x.stroke();
+    x.fillStyle = '#0e0f13'; x.fillRect(0, 0, W, H);
+    x.strokeStyle = '#7aa2ff'; x.lineWidth = 2; roundRect(x, 12, 40, W - 24, H - 60, 10); x.stroke();
+    x.fillStyle = '#16171c'; x.fillRect(0, 0, W, 30); x.fillStyle = '#7d8597'; x.font = `500 15px ${MONO}`; x.fillText('journalctl -fu adguardhome', 18, 20);
     x.font = `500 19px ${MONO}`; x.textBaseline = 'alphabetic';
-    const lh = 29, max = Math.floor(1180 / lh);
-    term.slice(-max).forEach((l, i) => { x.fillStyle = l.startsWith('egowa@') ? '#7aa2ff' : l.startsWith('#') ? '#e9e9ea' : l.includes('BLOCK') ? '#ff8f8f' : '#9aa1ae'; x.fillText(l.slice(0, 52), 30, 80 + i * lh); });
+    const lh = 29, max = Math.floor((H - 100) / lh), cols = Math.floor((W - 60) / 11.5);
+    term.slice(-max).forEach((l, i) => { x.fillStyle = l.startsWith('egowa@') ? '#7aa2ff' : l.startsWith('#') ? '#e9e9ea' : l.includes('BLOCK') ? '#ff8f8f' : '#9aa1ae'; x.fillText(l.slice(0, cols), 30, 80 + i * lh); });
     sideTex.needsUpdate = true;
   }
   let termTimer = 0;
@@ -438,7 +447,7 @@ async function boot() {
     fitMonitor();
     if (!ui.zoom) setGoalHome();
     // 세로 화면에서 처음 열면 창 대신 책상과 모니터 쪽을 보게
-    if (portrait && !aimed) { aimed = true; const d = new Vector3(-.3, .84, .25).sub(eye).normalize(); look.yaw = Math.atan2(d.x, -d.z) - YAW0; look.pitch = Math.asin(d.y) - PITCH0; if (!ui.zoom) setGoalHome(); }
+    if (portrait && !aimed) { aimed = true; const d = mCenter.clone().sub(eye).normalize(); look.yaw = Math.atan2(d.x, -d.z) - YAW0; look.pitch = Math.asin(d.y) - PITCH0; if (!ui.zoom) setGoalHome(); }
     applySize(); wake();
   }
   let aimed = false;
@@ -554,7 +563,7 @@ async function boot() {
   const hot = [
     { id: 'monitor', box: new Box3().setFromObject(mainMesh).expandByScalar(.02), tip: ['모니터', '글 목록 보기'], go: () => zoomIn() },
     { id: 'bookcase', box: new Box3(V(meta.hotspots.bookcase[0]), V(meta.hotspots.bookcase[1])), tip: ['책장', '주제별로 보기'], go: () => leave(LINKS.tags) },
-    { id: 'cork', box: new Box3(V(meta.hotspots.cork[0]), V(meta.hotspots.cork[1])).expandByScalar(.03), tip: ['코르크 보드', '소개'], go: () => leave(LINKS.about) }
+    { id: 'about', box: new Box3(...(meta.hotspots.about || meta.hotspots.cork).map(V)).expandByScalar(.03), tip: meta.hotspots.about ? ['액자', '소개'] : ['코르크 보드', '소개'], go: () => leave(LINKS.about) }
   ].filter(h => h.id === 'monitor' || h.go);
 
   /* ───────── 상호작용 ───────── */
