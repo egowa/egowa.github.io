@@ -253,6 +253,60 @@ def pegboard(w=.85, h=.405, pitch=.076, first=.045, hole=.014, cols=11, rows=5, 
             d.rounded_rectangle([cx - r, cy - r, cx + r, cy + r], 6, fill=(52, 44, 40))
     im.filter(ImageFilter.GaussianBlur(1.2)).save(T + 'pegboard.png')
 
+
+def textiles():
+    # 줄마다 바깥 고리를 달리 짠 원형 러그. 무늬를 메시로 쪼개지 않는다.
+    im = Image.new('RGB', (1600, 1600), '#b15a38')
+    d = ImageDraw.Draw(im)
+    ivory, rust, gold, teal = '#f1dbb2', '#c35c3e', '#e7a557', '#386166'
+    for r, color in [(787, ivory), (763, teal), (737, ivory), (711, rust), (578, ivory),
+                     (563, gold), (540, ivory), (507, teal), (495, ivory), (357, '#e8c496'), (342, ivory)]:
+        d.ellipse((800-r,800-r,800+r,800+r), color)
+    def pt(r, a):
+        return (800+r*math.cos(a),800+r*math.sin(a))
+    def lozenge(r, a, h, w, color):
+        d.polygon((pt(r+h,a), pt(r,a+w/r), pt(r-h,a), pt(r,a-w/r)), fill=color)
+    for i in range(36):
+        a = math.tau*i/36
+        lozenge(644,a,58,46,ivory)
+        lozenge(644,a,32,24,teal if i%2 else gold)
+        lozenge(644,a+math.pi/36,17,13,gold)
+        if i%2 == 0:
+            lozenge(444,a,36,16,rust)
+    for i in range(144):
+        a = math.tau*i/144
+        d.line((pt(774,a),pt(794,a+.012)), '#9c6441', width=4)
+    for i in range(12):
+        lozenge(160, math.tau*i/12, 150, 36, '#e6b477')
+    weave = Image.new('L', im.size, 255)
+    lines = ImageDraw.Draw(weave)
+    for y in range(1,1600,5):
+        lines.line((0,y,1600,y),fill=219,width=2)
+    for x in range(1,1600,7):
+        lines.line((x,0,x,1600),fill=230)
+    ImageChops.multiply(im,weave.convert('RGB')).save(T+'woven.png')
+
+def keyboard():
+    # 14 × 5 글자판. 키 하나에 한 칸을 배정한다.
+    caps = ['esc 1 2 3 4 5 6 7 8 9 0 - + del', 'tab Q W E R T Y U I O P [ ] /',
+            'caps A S D F G H J K L ; : enter', 'shift Z X C V B N M , . ? shift',
+            'ctrl alt fn _ alt fn ctrl']
+    im = Image.new('RGB', (14*96,5*96), '#f8f1dd')
+    d = ImageDraw.Draw(im)
+    for row, labels in enumerate(caps):
+        keys = labels.split()
+        for col, label in enumerate(keys):
+            edge = col in (0,len(keys)-1)
+            accent = (row == 0 and col == 0) or (row == 2 and col == len(keys)-1)
+            color = '#d36139' if accent else '#77988c' if (edge or row==4 and col!=3) else '#f8f1dd'
+            x,y = col*96,row*96
+            d.rectangle((x,y,x+95,y+95),color)
+            if label!='_':
+                d.text((x+48,y+45),label,font=MONO(53 if len(label)==1 else 23, True),anchor='mm',
+                       fill='#423935' if color=='#f8f1dd' else '#fff1ca')
+    im.save(T+'keys.png')
+
 if __name__ == '__main__':
+    textiles(); keyboard()
     main_screen(); screens(); term_screen(); rack_units(); notes(); whiteboard(); poster(); pegboard()
     print('ok')

@@ -63,7 +63,7 @@ async function boot() {
   const bar = $('#load i');
   const meta = await (await fetch(ASSETS + 'scene.json' + VQ)).json();
   const V = a => new Vector3(...a);
-  let raf = 0, running = false, last = performance.now(), ledT = 0, skip = false, minuteT = 0, hitchUntil = 0, texDirty = false;
+  let raf = 0, running = false, last = performance.now(), ledT = 0, minuteT = 0, hitchUntil = 0, texDirty = false;
   const rad = MathUtils.degToRad;
 
   /* ───────── 렌더러, 장면 ───────── */
@@ -74,7 +74,7 @@ async function boot() {
   renderer.toneMapping = NoToneMapping;
   const gl = renderer.getContext();
   const scene = new Scene();
-  scene.background = new Color('#090706');
+  scene.background = new Color('#131624');
   const camera = new PerspectiveCamera(meta.camera.vfov, 1, .05, 200);
   const ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
@@ -84,7 +84,7 @@ async function boot() {
   const tl = new TextureLoader(manager);
   const loadTex = (name, flip = false, srgb = true) => new Promise((res, rej) => tl.load(ASSETS + name + VQ, t => { t.flipY = flip; t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace; t.anisotropy = ANISO; res(t); }, undefined, rej));
   const GROUPS = meta.bake_groups || ['shell', 'floor', 'desk'];
-  // 휴대폰(터치 위주이거나 화면이 작은 기기)은 4096 라이트맵 대신 절반 크기 판을 받는다 (첫 화면 미리 받기와 같은 규칙)
+  // 휴대폰(터치 위주이거나 화면이 작은 기기)은 큰 라이트맵 대신 절반 크기 판을 받는다 (첫 화면 미리 받기와 같은 규칙)
   const SMALL = matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
   const texName = g => (SMALL && (meta.mobile_tex || []).includes(g)) ? `bake_${g}_m.webp` : `bake_${g}.webp`;
   const loader = new GLTFLoader(manager); loader.setMeshoptDecoder(MeshoptDecoder);
@@ -98,6 +98,17 @@ async function boot() {
     const key = Object.keys(baked).find(k => o.name.startsWith(k) || (o.parent && o.parent.name.startsWith(k)));
     o.material = new MeshBasicMaterial({ map: baked[key] || null, color: baked[key] ? 0xffffff : 0x111111 });
     o.material.onBeforeCompile = sharpen;
+    // 탁자의 네 모서리가 보이는 세로 화면에서도 나뭇결을 배경에 부드럽게 잇는다.
+    if (key === 'baked_table') {
+      o.material.onBeforeCompile = sh => {
+        sharpen(sh);
+        sh.uniforms.backdrop = { value: scene.background };
+        sh.vertexShader = 'varying vec2 tableXZ;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+          '#include <begin_vertex>\ntableXZ = (modelMatrix * vec4(position, 1.)).xz;');
+        sh.fragmentShader = 'varying vec2 tableXZ; uniform vec3 backdrop;\n' + sh.fragmentShader.replace('#include <color_fragment>',
+          '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, backdrop, smoothstep(1.9, 3.57, length(tableXZ)));');
+      };
+    }
     o.matrixAutoUpdate = false; o.updateMatrix();
     if (key === 'baked_chair') chair = o;
   });
@@ -170,15 +181,15 @@ async function boot() {
       void main(){
         vec3 Vd = normalize(cameraPosition - vW), N = normalize(vN); float d = dot(N, Vd); if (d < 0.) { N = -N; d = -d; }
         float F = .04 + .96 * pow(1. - d, 5.);
-        vec3 c = env(reflect(-Vd, N)) * F * 1.25;
+        vec3 c = env(reflect(-Vd, N)) * F * .62;
         // 비스듬한 빛줄기 두 가닥: 보는 방향에 따라 미끄러진다
         float s = fract((vUv.x * vSize.x * .55 + vUv.y * vSize.y * .4 + dot(Vd, vec3(.7, .3, -.6)) * 1.5) * .42 + .32);
         float band = smoothstep(.38, .47, s) * (1. - smoothstep(.5, .62, s)) + .6 * smoothstep(.7, .74, s) * (1. - smoothstep(.76, .8, s));
-        c += vec3(1., .97, .92) * band * (.004 + F * .038);
+        c += vec3(1., .97, .92) * band * (.002 + F * .027);
         // 판이 만나는 모서리: 가는 밝은 선과 옅은 번짐
         float e = min(min(vUv.x, 1. - vUv.x) * vSize.x, min(vUv.y, 1. - vUv.y) * vSize.y);
         float line = 1. - smoothstep(.0, .013, e), halo = 1. - smoothstep(0., .14, e);
-        c += vec3(1., .96, .9) * (line * .15 + halo * halo * .018);
+        c += vec3(1., .96, .9) * (line * .082 + halo * halo * .011);
         gl_FragColor = vec4(c * k, (.012 + F * .22) * k);
       }`
   });
@@ -199,8 +210,10 @@ async function boot() {
   const isMobile = matchMedia('(pointer: coarse)').matches;
   // 자판, 전선, 꼬마전구처럼 몇 픽셀짜리 도형이 카메라가 조금만 움직여도 깜빡이지 않게 장면은 MSAA로 그린다.
   // 해상도가 높을 때(기기 배율 1.75 이상)는 2배, 낮을 때는 4배: 내장 그래픽에서도 버틸 만큼만 쓴다 (applySize 에서 정한다)
-  const rtScene = new WebGLRenderTarget(4, 4, { type: HalfFloatType, samples: 2 });
-  const rtA = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: false }), rtB = rtA.clone(), rtC = rtA.clone(), rtD = rtA.clone(), rtS = rtA.clone(), rtT = rtA.clone();
+  // 부동소수점 렌더 타깃을 지원하지 않는 기기는 기본 RGBA8로 그린다.
+  const targetFormat = gl.getExtension('EXT_color_buffer_float') ? { type: HalfFloatType } : {};
+  const rtScene = new WebGLRenderTarget(4, 4, { ...targetFormat, samples: 2 });
+  const rtA = new WebGLRenderTarget(4, 4, { ...targetFormat, depthBuffer: false }), rtB = rtA.clone(), rtC = rtA.clone(), rtD = rtA.clone(), rtS = rtA.clone(), rtT = rtA.clone();
   [rtA, rtB, rtC, rtD, rtS, rtT].forEach(r => { r.texture.minFilter = r.texture.magFilter = LinearFilter; r.texture.generateMipmaps = false; });
   const fsCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const fsQuad = new Mesh(new PlaneGeometry(2, 2));
@@ -231,11 +244,11 @@ async function boot() {
       float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       void main(){
         // 미니어처 사진처럼 화면 위아래를 살짝 흐린다 (틸트 시프트). 모니터로 다가가면 꺼진다
-        float ts = smoothstep(.2, .56, abs(vUv.y - .52)) * tilt;
+        float ts = smoothstep(.245, .59, abs(vUv.y - .52)) * tilt;
         vec3 c = texture2D(tScene, vUv).rgb; if (ts > .002) c = mix(c, texture2D(tSoft, vUv).rgb, ts);
         c += texture2D(tB1, vUv).rgb * .2 + texture2D(tB2, vUv).rgb * .17;
         vec2 q = (vUv - .5) * vec2(aspect, 1.);
-        c *= mix(1., smoothstep(1.3, .3, length(q)), .5);
+        c *= 1. - .59 * smoothstep(.28, 1.15, length(q));
         c = mix(c, vec3(.003, .0023, .002), fade);
         gl_FragColor = vec4(c, 1.);
         #include <colorspace_fragment>
@@ -469,7 +482,9 @@ async function boot() {
     rtScene.setSize(W, H);
     const qw = Math.max(1, W >> 2), qh = Math.max(1, H >> 2), ew = Math.max(1, W >> 3), eh = Math.max(1, H >> 3);
     rtA.setSize(qw, qh); rtB.setSize(qw, qh); rtC.setSize(ew, eh); rtD.setSize(ew, eh);
-    rtS.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1)); rtT.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1));
+    const softScale = SMALL ? 2 : 1;
+    rtS.setSize(Math.max(1, W >> softScale), Math.max(1, H >> softScale));
+    rtT.setSize(rtS.width, rtS.height);
     finalMat.uniforms.aspect.value = w / h;
     // 모니터 텍스처 해상도는 창 크기와 기기 배율로만 정한다 (3D 해상도가 바뀔 때마다 바꾸지 않는다).
     // 크기가 바뀌면 GPU 쪽 텍스처를 새로 만들어야 한다 — 안 그러면 예전 크기 그림이 겹쳐 남는다.
@@ -760,12 +775,15 @@ async function boot() {
   function wake() { if (running && !raf) raf = requestAnimationFrame(frame); }
   function frame(now) {
     raf = 0; if (!running) return;
-    const dtMs = now - last, dt = Math.min(.05, dtMs / 1000); last = now;
     const zt = ui.zoom ? 1 : 0;
     const orbMoving = Math.abs(og.yaw - orb.yaw) > 1e-4 || Math.abs(og.el - orb.el) > 1e-4 || Math.abs(og.zoom - orb.zoom) > 1e-4;
     // 가만히 있으면(4초) 30fps로 쉰다
     const idle = now - lastInput > 4000 && !drag && !fadeTo && zm === zt && !orbMoving;
-    if (idle && (skip = !skip)) { raf = requestAnimationFrame(frame); return; }
+    // 주사율이 높은 화면에서도 유휴 렌더링은 초당 30장으로 제한한다.
+    const dtMs = now - last;
+    if (idle && dtMs < 1000 / 30 - .5) { wake(); return; }
+    const dt = Math.min(.05, dtMs / 1000);
+    last = now;
     if (!idle) adapt(now, dtMs);
     // 손을 뗀 뒤 살짝 미끄러지는 관성
     if (!drag && !pinch && (Math.abs(og.vyaw) > 1e-3 || Math.abs(og.vel) > 1e-3) && !ui.zoom) {
@@ -803,8 +821,8 @@ async function boot() {
     blurMat.uniforms.t.value = rtD.texture; blurMat.uniforms.dir.value.set(0, 1.5 / rtC.height); pass(blurMat, rtC);
     if (tilt > .01) {
       downMat.uniforms.t.value = rtScene.texture; downMat.uniforms.texel.value.set(1 / rtScene.width, 1 / rtScene.height); pass(downMat, rtS);
-      blurMat.uniforms.t.value = rtS.texture; blurMat.uniforms.dir.value.set(1.6 / rtS.width, 0); pass(blurMat, rtT);
-      blurMat.uniforms.t.value = rtT.texture; blurMat.uniforms.dir.value.set(0, 1.6 / rtS.height); pass(blurMat, rtS);
+      blurMat.uniforms.t.value = rtS.texture; blurMat.uniforms.dir.value.set((SMALL ? .8 : 1.6) / rtS.width, 0); pass(blurMat, rtT);
+      blurMat.uniforms.t.value = rtT.texture; blurMat.uniforms.dir.value.set(0, (SMALL ? .8 : 1.6) / rtS.height); pass(blurMat, rtS);
     }
     finalMat.uniforms.time.value = reduce ? 0 : now / 1000; pass(finalMat, null);
     raf = requestAnimationFrame(frame);

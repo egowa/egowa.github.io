@@ -1,6 +1,6 @@
 # room.blend 을 열어 정적 물체를 구역별 묶음으로 합치고, Cycles로 빛(반사 포함)을 라이트맵에 구운 뒤 glTF로 내보낸다.
 # 실행: blender -b --python bake.py -- [--samples 256] [--only desk] [--noexport 1] [--scale 1]
-#  - --only a,b 로 일부 묶음만 다시 구우면 나머지 묶음은 지난번 UV(out/bake/uvl_*.npy)를 그대로 쓴다.
+#  - --only a,b 로 일부 묶음만 다시 구우면 나머지 묶음은 지난번 UV(out/bake/uvl_*.npz)를 그대로 쓴다.
 #  - 반사광은 처음 보는 자리(home 카메라)에서 본 대로 굽는다 (view_from = ACTIVE_CAMERA). 웹에서는 그 둘레를 조금만 돌려 본다.
 #  - 라이트맵 해상도는 바깥에서 보이는 면에 고르게 주고, 모니터 둘레(다가가면 크게 보이는 곳)에 더 준다.
 #  - 돌려 볼 수 있는 범위와 모니터 앞 어느 자리에서도 등지는 면은 내보내기 전에 지운다 (파일 크기와 라이트맵 낭비 줄이기).
@@ -29,9 +29,9 @@ GROUPS = [
     ('desk', ('desk_', 'mon_', 'kb_', 'mouse', 'lamp_', 'dk_', 'pc_', 'note_mon')),
 ]
 NAMES = [g for g, _ in GROUPS]
-SIZE = {'desk': 4096, 'wall': 4096, 'stuff': 4096, 'chair': 1024, 'table': 1024}
+SIZE = {'desk': 4096, 'wall': 3072, 'stuff': 3072, 'chair': 1024, 'table': 1024}
 # 글자·그림이 있는 작은 판은 라이트맵을 더 준다 (재질 이름 접두사 → 배율)
-BOOST = {'leaf': 1.4, 'note': 2.2, 'print_board': 2.2, 'print_peg': 1.7, 'print_poster': 1.5, 'rack_unit': 1.5, 'keys': 1.3, 'tabletop': .5}
+BOOST = {'quest3_': 1.6, 'leaf': 1.4, 'note': 2.2, 'print_board': 2.2, 'print_peg': 1.7, 'print_poster': 1.5, 'rack_unit': 1.5, 'keys': 2.1, 'woven': 1.55, 'tabletop': .5}
 def group_of(n):
     if n in EXCLUDE: return None
     for g, pre in GROUPS:
@@ -124,20 +124,41 @@ def lightmap_uv(ob):
     bpy.ops.object.mode_set(mode='OBJECT')
     return vis
 
-# UV 펴기는 섬이 많은 묶음에서 실행할 때마다 조금씩 다르게 나온다 (작은 섬 자리가 바뀐다). 그래서 편 결과를 묶음마다 적어 두고,
+# UV 펴기는 섬이 많은 묶음에서 실행할 때마다 조금씩 다르게 나온다 (작은 섬 자리가 바뀐다). 그래서 좌표와 꼭짓점 순서 확인용 해시를 묶음마다 적어 두고,
 # --only 로 일부만 다시 구울 때 나머지 묶음은 지난번 UV를 그대로 되살린다. 안 그러면 예전 텍스처와 새 UV가 어긋나 작은 물체에 엉뚱한 색이 묻는다.
 import numpy as _np
+import hashlib
+
+def corner_order(me):
+    """편집 모드는 면의 첫 꼭짓점을 바꾸기도 한다. 면과 꼭짓점 번호로 모서리 순서를 맞춘다."""
+    vertices = _np.empty(len(me.loops), dtype='int32')
+    me.loops.foreach_get('vertex_index', vertices)
+    sizes = _np.empty(len(me.polygons), dtype='int32')
+    me.polygons.foreach_get('loop_total', sizes)
+    faces = _np.repeat(_np.arange(len(sizes)), sizes)
+    order = _np.lexsort((vertices, faces))
+    xyz = _np.empty(len(me.vertices)*3, dtype='float32')
+    me.vertices.foreach_get('co', xyz)
+    signature = hashlib.sha256(xyz.tobytes()+sizes.tobytes()+vertices[order].tobytes()).hexdigest()
+    return order, signature
+
 ONLY = [x for x in A['only'].split(',') if x]
 VIS = {}
 for g, ob in merged.items():
-    t = time.time(); keep = f"{A['out']}/uvl_{g}.npy"
+    t = time.time(); keep = f"{A['out']}/uvl_{g}.npz"
     if ONLY and g not in ONLY:
-        if not os.path.exists(keep) or len(_np.load(keep)) != len(ob.data.loops) * 2:
+        order, signature = corner_order(ob.data)
+        if not os.path.exists(keep) or _np.load(keep)['signature'].item() != signature:
             _sys.exit(f"묶음 '{g}' 의 형태가 지난번과 다르거나 지난 UV가 없다. --only 에 넣어 함께 굽거나, --only 없이 전부 다시 굽는다.")
-        ob.data.uv_layers.new(name='bake').data.foreach_set('uv', _np.load(keep)); ob.data.uv_layers.active = ob.data.uv_layers['bake']
+        flat = _np.empty((len(order),2),dtype='float32')
+        flat[order] = _np.load(keep)['uv']
+        ob.data.uv_layers.new(name='bake').data.foreach_set('uv', flat.ravel()); ob.data.uv_layers.active = ob.data.uv_layers['bake']
         VIS[g] = visibility(ob); print(g, '지난 UV 그대로', flush=True); continue
     VIS[g] = lightmap_uv(ob)
-    flat = _np.empty(len(ob.data.loops) * 2, dtype='float32'); ob.data.uv_layers['bake'].data.foreach_get('uv', flat); _np.save(keep, flat)
+    order, signature = corner_order(ob.data)
+    flat = _np.empty(len(order) * 2, dtype='float32')
+    ob.data.uv_layers['bake'].data.foreach_get('uv', flat)
+    _np.savez(keep, uv=flat.reshape(-1,2)[order], signature=signature)
     print(g, len(ob.data.polygons), 'faces', round(time.time() - t, 1), 's', flush=True)
 
 # 묶음마다 UV 삼각형을 적어 둔다. pack.py가 이걸로 섬 바깥(여백)을 가려내, 노이즈 제거 때 여백에 스민 얼룩을 섬 안쪽 색으로 다시 채운다
@@ -177,7 +198,7 @@ for g, ob in merged.items():
     bpy.data.images.remove(img)
     # 바로 노이즈를 지우고 PNG로 (EXR은 커서 하나씩만 남긴다)
     import subprocess
-    subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python', HERE + 'denoise.py', '--', f"{A['out']}/bake_{g}.exr", f"{A['out']}/bake_{g}.png", str(S.view_settings.exposure)], capture_output=True)
+    subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python', HERE + 'denoise.py', '--', f"{A['out']}/bake_{g}.exr", f"{A['out']}/bake_{g}.png", str(S.view_settings.exposure)], check=True)
     if os.path.exists(f"{A['out']}/bake_{g}.png") and not A.get('keepexr'): os.remove(f"{A['out']}/bake_{g}.exr")
     print('denoised', g, flush=True)
     for slot in ob.material_slots:
