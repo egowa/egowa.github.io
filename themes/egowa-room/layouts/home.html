@@ -3,13 +3,15 @@
 {{- $data := slice -}}
 {{- range $posts }}{{ $data = $data | append (dict "s" .File.ContentBaseName "u" .RelPermalink "t" .Title "d" (.Date.Format "2006.01.02") "g" (.Params.tags | default slice) "x" (partial "excerpt.html" (dict "page" . "len" 300)) "m" .ReadingTime) }}{{ end -}}
 <!DOCTYPE html>
-<html lang="ko" data-assets="{{ "room/" | relURL }}">
+{{- /* 방 파일(형태, 구운 텍스처, 위치 정보, 뷰어)은 한 벌로 맞아야 한다. 방을 바꾼 직후 캐시에 남은 예전 파일이 새 파일과 섞이지 않게, 주소에 같은 판 번호를 붙인다 */}}
+{{- $v := (os.Stat "themes/egowa-room/static/room/scene.json").ModTime.Unix -}}
+<html lang="ko" data-assets="{{ "room/" | relURL }}" data-v="{{ $v }}">
 <head>
 {{ partial "head.html" . }}
 <meta name="claude:search" content="유리 상자에 담긴 장난감 같은 작업실을 3D 미니어처로 보여 주는 개인 블로그 첫 화면입니다. 끌어서 상자를 돌려 보고, 모니터를 누르면 카메라가 다가가 화면 속 글 목록에서 키보드나 마우스로 글을 골라 들어갑니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
 {{- /* 방 파일은 app.js 를 기다리지 않고 바로 받기 시작한다 (#list 로 바로 온 경우는 받지 않음). 구운 텍스처 목록은 scene.json 에서 */}}
 {{- $scene := os.ReadFile "themes/egowa-room/static/room/scene.json" | transform.Unmarshal -}}
-<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head,m=matchMedia('(pointer: coarse)').matches||Math.min(screen.width,screen.height)<700;[['scene.json','fetch'],['room.glb','fetch'],{{ range $scene.bake_groups }}['bake_{{ . }}'+({{ if in ($scene.mobile_tex | default slice) . }}m{{ else }}false{{ end }}?'_m':'')+'.webp','image'],{{ end }}].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f;l.crossOrigin='anonymous';h.appendChild(l)})}</script>
+<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head,m=matchMedia('(pointer: coarse)').matches||Math.min(screen.width,screen.height)<700;[['scene.json','fetch'],['room.glb','fetch'],{{ range $scene.bake_groups }}['bake_{{ . }}'+({{ if in ($scene.mobile_tex | default slice) . }}m{{ else }}false{{ end }}?'_m':'')+'.webp','image'],{{ end }}].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f+'?v={{ $v }}';l.crossOrigin='anonymous';h.appendChild(l)})}</script>
 {{- $css := resources.Get "css/room.css" | minify | fingerprint }}
 <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
 </head>
@@ -42,7 +44,6 @@
 </div>
 <script type="application/json" id="posts-data">{{ $data | jsonify | safeJS }}</script>
 <script type="application/json" id="links-data">{{ dict "tags" ("tags/" | relURL) "about" ("about/" | relURL) "github" site.Params.github | jsonify | safeJS }}</script>
-{{- /* 방을 바꾼 직후에 예전 뷰어가 캐시에서 나와 새 방 파일과 어긋나지 않게, 파일 시각을 주소에 붙인다 */}}
 <script src="{{ "room/app.js" | relURL }}?v={{ (os.Stat "themes/egowa-room/static/room/app.js").ModTime.Unix }}" defer></script>
 </body>
 </html>

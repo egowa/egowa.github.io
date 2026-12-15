@@ -1,4 +1,4 @@
-# 방에 쓰는 이미지 텍스처를 만든다: 모니터 화면, 랙 장비 앞면, 화이트보드, 포스트잇, 작은 포스터.
+# 방에 쓰는 이미지 텍스처를 만든다: 모니터 화면, 랙 장비 앞면, 화이트보드, 포스트잇, 작은 포스터, 걸이판 앞면.
 # 실행: python textures.py
 # 글꼴은 아래 FONT_DIRS에서 찾는다 (Windows 글꼴 폴더, 리눅스 /usr/share/fonts, 이 폴더의 fonts/). 없으면 PIL 기본 글꼴.
 import os as _os, sys, re, glob, math, random
@@ -239,6 +239,20 @@ def poster():
     for x, y, s in [(140, 180, 5), (600, 130, 4), (500, 240, 3), (260, 110, 3), (660, 300, 4)]: d.ellipse([x - s, y - s, x + s, y + s], fill=(255, 246, 220))
     im.save(T + 'poster.png')
 
+# ── 걸이판 앞면: 크림색 판에 네모 구멍 줄 (구멍을 도형으로 만들면 몇 픽셀짜리라 멀리서 깜빡인다. 그림으로 그려 텍스처 필터에 맡긴다) ──
+def pegboard(w=.85, h=.405, pitch=.076, first=.045, hole=.014, cols=11, rows=5, skip=((.035, .375, .095, .14),)):
+    """w×h 미터 판. first: 왼쪽·아래 가장자리에서 첫 구멍 가운데까지. skip: 작은 선반 뒤에 가려 그리지 않는 범위 (x0, x1, z0, z1)."""
+    S = 2400; W, H = int(w * S), int(h * S)
+    im = Image.new('RGB', (W, H), (241, 227, 203)); d = ImageDraw.Draw(im)
+    for ix in range(cols):
+        for iz in range(rows):
+            x, z = first + ix * pitch, first + iz * pitch
+            if any(a < x < b and c < z < e for a, b, c, e in skip): continue
+            cx, cy, r = x * S, H - z * S, hole / 2 * S
+            d.rounded_rectangle([cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3], 8, fill=(205, 190, 166))    # 구멍 둘레의 얕은 그늘
+            d.rounded_rectangle([cx - r, cy - r, cx + r, cy + r], 6, fill=(52, 44, 40))
+    im.filter(ImageFilter.GaussianBlur(1.2)).save(T + 'pegboard.png')
+
 if __name__ == '__main__':
-    main_screen(); screens(); term_screen(); rack_units(); notes(); whiteboard(); poster()
+    main_screen(); screens(); term_screen(); rack_units(); notes(); whiteboard(); poster(); pegboard()
     print('ok')

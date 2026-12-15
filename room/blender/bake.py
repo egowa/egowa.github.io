@@ -31,7 +31,7 @@ GROUPS = [
 NAMES = [g for g, _ in GROUPS]
 SIZE = {'desk': 4096, 'wall': 4096, 'stuff': 4096, 'chair': 1024, 'table': 1024}
 # 글자·그림이 있는 작은 판은 라이트맵을 더 준다 (재질 이름 접두사 → 배율)
-BOOST = {'leaf': 1.4, 'note': 2.2, 'print_board': 2.2, 'print_poster': 1.5, 'rack_unit': 1.5, 'keys': 1.3, 'tabletop': .5}
+BOOST = {'leaf': 1.4, 'note': 2.2, 'print_board': 2.2, 'print_peg': 1.7, 'print_poster': 1.5, 'rack_unit': 1.5, 'keys': 1.3, 'tabletop': .5}
 def group_of(n):
     if n in EXCLUDE: return None
     for g, pre in GROUPS:
