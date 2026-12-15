@@ -1,17 +1,17 @@
-// egowa — 밤의 서재. 책장으로 둘러싼 모퉁이 책상. Blender에서 구운 방을 불러오고, 화면·LED·빗방울만 실시간으로 그린다.
+// egowa — 유리 상자 속 작업실. Blender에서 구운 둥글둥글한 방을 바깥에서 내려다보고, 화면·LED·유리만 실시간으로 그린다.
 //
 // 성능 원칙
-//  - 장면은 한 번만 그린다. 빗방울 유리가 비칠 바깥(도시+창 둘레)만 반 해상도로 따로 그리고, 유리가 화면에 없으면 건너뛴다.
-//  - 후처리는 직접 짠 짧은 체인(장면 → 1/4 번짐 두 단 → 합성 한 번). EffectComposer·UnrealBloom을 쓰지 않는다.
+//  - 장면은 한 번만 그린다. 방은 구운 텍스처를 바른 묶음 일곱 개, 유리 상자는 판 다섯 장짜리 셰이더 하나다.
+//  - 후처리는 직접 짠 짧은 체인(장면 → 밝은 곳 번짐 두 단 + 미니어처 느낌의 위아래 흐림 → 합성 한 번). EffectComposer를 쓰지 않는다.
 //  - 해상도는 화면 그대로(최대 2배)에서 시작해, 정말 느릴 때만 한 단계씩 내린다(CSS 1픽셀 아래로는 안 내린다). 가만히 있으면 30fps로 쉰다.
 //    글 목록(#list)이나 숨은 탭에서는 멈춘다.
 //  - 모니터를 줌하면 글 목록은 3D 텍스처 대신 화면 위에 딱 맞춰 얹은 2D 캔버스에 기기 픽셀 그대로 그린다(늘 또렷하게).
 //  - 방 형태는 meshopt로 압축하고, 그리기 호출은 프레임당 20회 안쪽.
 import {
-  WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Vector2, Vector3, Box3, Ray, Frustum, Matrix4,
+  WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Vector2, Vector3, Box3,
   Mesh, Points, BufferGeometry, Float32BufferAttribute, PlaneGeometry, MeshBasicMaterial, ShaderMaterial, PointsMaterial,
-  TextureLoader, CanvasTexture, WebGLRenderTarget, HalfFloatType, SRGBColorSpace, NoColorSpace, RepeatWrapping,
-  AdditiveBlending, NoToneMapping, MathUtils, Raycaster, LinearFilter, LoadingManager
+  TextureLoader, CanvasTexture, WebGLRenderTarget, HalfFloatType, SRGBColorSpace, NoColorSpace,
+  AdditiveBlending, CustomBlending, OneFactor, OneMinusSrcAlphaFactor, DoubleSide, NoToneMapping, MathUtils, Raycaster, LinearFilter, LoadingManager
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -63,6 +63,7 @@ async function boot() {
   const meta = await (await fetch(ASSETS + 'scene.json')).json();
   const V = a => new Vector3(...a);
   let raf = 0, running = false, last = performance.now(), ledT = 0, skip = false, minuteT = 0, hitchUntil = 0, texDirty = false;
+  const rad = MathUtils.degToRad;
 
   /* ───────── 렌더러, 장면 ───────── */
   const canvas = $('#room');
@@ -72,8 +73,8 @@ async function boot() {
   renderer.toneMapping = NoToneMapping;
   const gl = renderer.getContext();
   const scene = new Scene();
-  scene.background = new Color('#05060c');
-  const camera = new PerspectiveCamera(meta.camera.vfov, meta.camera.aspect, .02, 200);
+  scene.background = new Color('#090706');
+  const camera = new PerspectiveCamera(meta.camera.vfov, 1, .05, 200);
   const ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   /* ───────── 불러오기 (진행률 표시) ───────── */
@@ -86,19 +87,18 @@ async function boot() {
   const SMALL = matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
   const texName = g => (SMALL && (meta.mobile_tex || []).includes(g)) ? `bake_${g}_m.webp` : `bake_${g}.webp`;
   const loader = new GLTFLoader(manager); loader.setMeshoptDecoder(MeshoptDecoder);
-  const [gltf, tCity, tDrops, ...tBaked] = await Promise.all([
-    loader.loadAsync(ASSETS + 'room.glb'), loadTex('city.webp', true), loadTex('drops.webp', true, false),
-    ...GROUPS.map(g => loadTex(texName(g)))
-  ]);
-  tDrops.wrapS = tDrops.wrapT = RepeatWrapping; tDrops.anisotropy = 1;
+  const [gltf, ...tBaked] = await Promise.all([loader.loadAsync(ASSETS + 'room.glb'), ...GROUPS.map(g => loadTex(texName(g)))]);
   const baked = Object.fromEntries(GROUPS.map((g, i) => ['baked_' + g, tBaked[i]]));
-  const outside = [];   // 유리 너머로 비칠 물체 (도시, 창 둘레)
+  let chair = null;   // 모니터로 다가갈 때 시야를 가리지 않게 흐리게 지운다
+  // 구운 텍스처는 화면보다 촘촘해서 밉맵으로 줄여 읽는데, 그러면 작은 UV 섬(잎, 소품) 가장자리에 이웃 섬 색이 스민다. 한 단계쯤 또렷한 쪽으로 읽는다
+  const sharpen = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#ifdef USE_MAP\n\tdiffuseColor *= texture2D( map, vMapUv, -0.8 );\n#endif'); };
   gltf.scene.traverse(o => {
     if (!o.isMesh) return;
     const key = Object.keys(baked).find(k => o.name.startsWith(k) || (o.parent && o.parent.name.startsWith(k)));
     o.material = new MeshBasicMaterial({ map: baked[key] || null, color: baked[key] ? 0xffffff : 0x111111 });
+    o.material.onBeforeCompile = sharpen;
     o.matrixAutoUpdate = false; o.updateMatrix();
-    if (key === 'baked_shell') outside.push(o);
+    if (key === 'baked_chair') chair = o;
   });
   gltf.scene.updateMatrixWorld(true);
   scene.add(gltf.scene);
@@ -111,9 +111,6 @@ async function boot() {
     g.computeBoundingBox(); g.computeBoundingSphere();
     const m = new Mesh(g, mat); m.matrixAutoUpdate = false; if (add) scene.add(m); return m;
   }
-  const city = quad(meta.city, new MeshBasicMaterial({ map: tCity }));
-  outside.push(city);
-  outside.forEach(o => o.layers.enable(1));
 
   /* ───────── 모니터 화면 (캔버스) ───────── */
   const mc = meta.mon_main_screen.map(V);
@@ -136,53 +133,72 @@ async function boot() {
   const hd = { cv: $('#screen-hd'), on: false, prev: null, w: 0, h: 0, inv: null, d: null };
   if (!hd.cv) { hd.cv = document.createElement('canvas'); hd.cv.id = 'screen-hd'; hd.cv.setAttribute('aria-hidden', 'true'); canvas.after(hd.cv); }
 
-  /* ───────── 빗방울 유리: 바깥만 반 해상도로 그려 둔 그림을 굴절해 비춘다 ───────── */
-  const rtOut = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: true });
+  /* ───────── 유리 상자: 판 다섯 장(옆 넷, 위 하나). 보는 각도에 따라 비치는 가짜 방 불빛, 비스듬한 빛줄기, 모서리 반짝임 ───────── */
+  const [c0, c1] = meta.case.map(V);
+  const P = (x, y, z) => [x ? c1.x : c0.x, y ? c1.y : c0.y, z ? c1.z : c0.z];
+  const panes = [   // 네 귀퉁이(왼아래부터 반시계)와 바깥 방향
+    [P(1, 0, 1), P(1, 0, 0), P(1, 1, 0), P(1, 1, 1), [1, 0, 0]], [P(0, 0, 0), P(0, 0, 1), P(0, 1, 1), P(0, 1, 0), [-1, 0, 0]],
+    [P(0, 0, 1), P(1, 0, 1), P(1, 1, 1), P(0, 1, 1), [0, 0, 1]], [P(1, 0, 0), P(0, 0, 0), P(0, 1, 0), P(1, 1, 0), [0, 0, -1]],
+    [P(0, 1, 1), P(1, 1, 1), P(1, 1, 0), P(0, 1, 0), [0, 1, 0]]
+  ];
+  const gp = [], gu = [], gn = [], gs = [];
+  for (const [a, b, c, d, n] of panes) {
+    const w = V(a).distanceTo(V(b)), h = V(a).distanceTo(V(d));
+    gp.push(...a, ...b, ...c, ...a, ...c, ...d); gu.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+    for (let i = 0; i < 6; i++) { gn.push(...n); gs.push(w, h); }
+  }
+  const glassGeo = new BufferGeometry();
+  glassGeo.setAttribute('position', new Float32BufferAttribute(gp, 3)); glassGeo.setAttribute('uv', new Float32BufferAttribute(gu, 2));
+  glassGeo.setAttribute('normal', new Float32BufferAttribute(gn, 3)); glassGeo.setAttribute('size', new Float32BufferAttribute(gs, 2));
   const glassMat = new ShaderMaterial({
-    uniforms: { tScene: { value: rtOut.texture }, tDrops: { value: tDrops }, res: { value: new Vector2(1, 1) }, time: { value: 0 } },
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-    fragmentShader: `uniform sampler2D tScene; uniform sampler2D tDrops; uniform vec2 res; uniform float time; varying vec2 vUv;
-      vec3 S(vec2 u){ return texture2D(tScene, clamp(u, .001, .999)).rgb; }
+    uniforms: { k: { value: 1 } }, transparent: true, depthWrite: false, side: DoubleSide,
+    blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+    vertexShader: `attribute vec2 size; varying vec3 vW; varying vec3 vN; varying vec2 vUv; varying vec2 vSize;
+      void main(){ vUv = uv; vSize = size; vN = normal; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `uniform float k; varying vec3 vW; varying vec3 vN; varying vec2 vUv; varying vec2 vSize;
+      // 상자가 놓인 (보이지 않는) 방: 어둑한 천장, 뒤쪽의 푸르스름한 창, 옆쪽의 따뜻한 문틈
+      vec3 env(vec3 r){
+        vec3 c = mix(vec3(.004, .003, .003), vec3(.03, .028, .034), smoothstep(-.2, .8, r.y));
+        if (r.z < -.05) { vec2 q = (r.xy / -r.z - vec2(-.5, .85)) / vec2(.62, .42);
+          float box = (1. - smoothstep(.8, 1., abs(q.x))) * (1. - smoothstep(.76, 1., abs(q.y)));
+          c += vec3(.5, .62, 1.) * 1.5 * box * smoothstep(.02, .07, abs(q.x)) * smoothstep(.02, .08, abs(q.y + .1)); }
+        if (r.x < -.05) { vec2 q = (r.zy / -r.x - vec2(.3, .6)) / vec2(.3, .5);
+          c += vec3(1., .72, .45) * .5 * (1. - smoothstep(.7, 1., abs(q.x))) * (1. - smoothstep(.8, 1., abs(q.y))); }
+        return c;
+      }
       void main(){
-        vec2 suv = gl_FragCoord.xy / res, px = 2. / res;
-        vec2 p = vUv * vec2(1.15, 1.35);
-        vec4 a = texture2D(tDrops, p);
-        vec4 b = texture2D(tDrops, p * vec2(.72, .62) + vec2(.37, time * .011));
-        float wb = smoothstep(.6, .85, b.b) * b.a;
-        vec2 n = (a.rg * 2. - 1.) * a.a;
-        n = mix(n, b.rg * 2. - 1., wb);
-        float h = max(a.b, b.b * wb), wet = max(a.a, wb);
-        vec3 base = S(suv) * .36 + (S(suv + px) + S(suv - px) + S(suv + vec2(px.x, -px.y)) + S(suv + vec2(-px.x, px.y))) * .16;
-        vec3 drop = S(suv - n * vec2(res.y / res.x, 1.) * .028);
-        vec3 c = mix(base, drop, smoothstep(.05, .5, wet));
-        float rim = smoothstep(.45, .95, length(n)) * wet;
-        c *= 1. + h * .18 - rim * .45;
-        float sp = pow(max(dot(n, normalize(vec2(-.5, .6))), 0.), 7.) * wet;
-        c += vec3(1., .82, .58) * sp * .32;
-        c = mix(c, c * vec3(.93, .97, 1.05), .35);
-        gl_FragColor = vec4(c, 1.);
+        vec3 Vd = normalize(cameraPosition - vW), N = normalize(vN); float d = dot(N, Vd); if (d < 0.) { N = -N; d = -d; }
+        float F = .04 + .96 * pow(1. - d, 5.);
+        vec3 c = env(reflect(-Vd, N)) * F * 1.25;
+        // 비스듬한 빛줄기 두 가닥: 보는 방향에 따라 미끄러진다
+        float s = fract((vUv.x * vSize.x * .55 + vUv.y * vSize.y * .4 + dot(Vd, vec3(.7, .3, -.6)) * 1.5) * .42 + .32);
+        float band = smoothstep(.38, .47, s) * (1. - smoothstep(.5, .62, s)) + .6 * smoothstep(.7, .74, s) * (1. - smoothstep(.76, .8, s));
+        c += vec3(1., .97, .92) * band * (.004 + F * .038);
+        // 판이 만나는 모서리: 가는 밝은 선과 옅은 번짐
+        float e = min(min(vUv.x, 1. - vUv.x) * vSize.x, min(vUv.y, 1. - vUv.y) * vSize.y);
+        float line = 1. - smoothstep(.0, .013, e), halo = 1. - smoothstep(0., .14, e);
+        c += vec3(1., .96, .9) * (line * .15 + halo * halo * .018);
+        gl_FragColor = vec4(c * k, (.012 + F * .22) * k);
       }`
   });
-  const glass = [quad(meta.glass_l, glassMat), quad(meta.glass_r, glassMat)];
-  glass.forEach(g => { g.renderOrder = 10; g.layers.disable(1); });
-  const glassBox = new Box3(); glass.forEach(g => glassBox.union(g.geometry.boundingBox));
+  const glass = new Mesh(glassGeo, glassMat); glass.renderOrder = 10; glass.matrixAutoUpdate = false; glass.frustumCulled = false; scene.add(glass);
 
-  /* ───────── 스위치 LED: 점 하나짜리 그리기 한 번 ───────── */
+  /* ───────── 랙 LED: 점 하나짜리 그리기 한 번 ───────── */
   const ledTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.2, 'rgba(255,255,255,.8)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new CanvasTexture(c); })();
-  // 랙 장비 LED (파랑 0, 초록 1). 예전 장면 파일(switch_leds)도 읽는다
-  const ledGeo = new BufferGeometry(), eyeP = V(meta.camera.pos);
-  const LEDS = meta.leds || meta.switch_leds.map((p, i) => [...p, i < 15 ? 1 : 2]);
-  ledGeo.setAttribute('position', new Float32BufferAttribute(LEDS.flatMap(p => { const v = V(p.slice(0, 3)); return v.addScaledVector(eyeP.clone().sub(v).normalize(), .004).toArray(); }), 3));
+  // 랙 장비 LED (파랑 0, 초록 1)
+  const ledGeo = new BufferGeometry();
+  const LEDS = meta.leds || [];
+  ledGeo.setAttribute('position', new Float32BufferAttribute(LEDS.flatMap(p => [p[0], p[1], p[2] + .004]), 3));   // 랙 앞면(남쪽 = +z)에서 살짝 띄운다
   const ledBase = LEDS.map(p => [[.25, .55, 1], [.35, 1, .5], [1, .75, .29]][p[3]] || [.35, 1, .5]);
   const ledCol = new Float32BufferAttribute(ledBase.flat(), 3); ledGeo.setAttribute('color', ledCol);
-  const leds = new Points(ledGeo, new PointsMaterial({ map: ledTex, size: .01, vertexColors: true, blending: AdditiveBlending, depthWrite: false, transparent: true }));
+  const leds = new Points(ledGeo, new PointsMaterial({ map: ledTex, size: .017, vertexColors: true, blending: AdditiveBlending, depthWrite: false, transparent: true }));
   leds.matrixAutoUpdate = false; scene.add(leds);
 
-  /* ───────── 후처리: 장면 → 밝은 곳 1/4 · 1/8 번짐 → 합성(비네팅, 필름 입자, sRGB) ───────── */
+  /* ───────── 후처리: 장면 → 밝은 곳 1/4 · 1/8 번짐 + 위아래 흐림 → 합성(비네팅, 필름 입자, sRGB) ───────── */
   const isMobile = matchMedia('(pointer: coarse)').matches;
   const rtScene = new WebGLRenderTarget(4, 4, { type: HalfFloatType, samples: 0 });
-  const rtA = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: false }), rtB = rtA.clone(), rtC = rtA.clone(), rtD = rtA.clone();
-  [rtA, rtB, rtC, rtD].forEach(r => { r.texture.minFilter = r.texture.magFilter = LinearFilter; r.texture.generateMipmaps = false; });
+  const rtA = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: false }), rtB = rtA.clone(), rtC = rtA.clone(), rtD = rtA.clone(), rtS = rtA.clone(), rtT = rtA.clone();
+  [rtA, rtB, rtC, rtD, rtS, rtT].forEach(r => { r.texture.minFilter = r.texture.magFilter = LinearFilter; r.texture.generateMipmaps = false; });
   const fsCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const fsQuad = new Mesh(new PlaneGeometry(2, 2));
   const VS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
@@ -206,15 +222,18 @@ async function boot() {
       void main(){ gl_FragColor = vec4((texture2D(t, vUv + texel * vec2(-.5)).rgb + texture2D(t, vUv + texel * vec2(.5)).rgb + texture2D(t, vUv + texel * vec2(-.5, .5)).rgb + texture2D(t, vUv + texel * vec2(.5, -.5)).rgb) * .25, 1.); }`
   });
   const finalMat = new ShaderMaterial({
-    uniforms: { tScene: { value: rtScene.texture }, tB1: { value: rtA.texture }, tB2: { value: rtC.texture }, time: { value: 0 }, aspect: { value: 1 }, fade: { value: 0 } },
+    uniforms: { tScene: { value: rtScene.texture }, tSoft: { value: rtS.texture }, tB1: { value: rtA.texture }, tB2: { value: rtC.texture }, time: { value: 0 }, aspect: { value: 1 }, fade: { value: 0 }, tilt: { value: 0 } },
     vertexShader: VS, depthTest: false, depthWrite: false,
-    fragmentShader: `uniform sampler2D tScene, tB1, tB2; uniform float time, aspect, fade; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tScene, tSoft, tB1, tB2; uniform float time, aspect, fade, tilt; varying vec2 vUv;
       float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       void main(){
-        vec3 c = texture2D(tScene, vUv).rgb + texture2D(tB1, vUv).rgb * .32 + texture2D(tB2, vUv).rgb * .26;
+        // 미니어처 사진처럼 화면 위아래를 살짝 흐린다 (틸트 시프트). 모니터로 다가가면 꺼진다
+        float ts = smoothstep(.2, .56, abs(vUv.y - .52)) * tilt;
+        vec3 c = texture2D(tScene, vUv).rgb; if (ts > .002) c = mix(c, texture2D(tSoft, vUv).rgb, ts);
+        c += texture2D(tB1, vUv).rgb * .2 + texture2D(tB2, vUv).rgb * .17;
         vec2 q = (vUv - .5) * vec2(aspect, 1.);
-        c *= mix(1., smoothstep(1.25, .25, length(q)), .55);
-        c = mix(c, vec3(.0016, .0018, .0039), fade);
+        c *= mix(1., smoothstep(1.3, .3, length(q)), .5);
+        c = mix(c, vec3(.003, .0023, .002), fade);
         gl_FragColor = vec4(c, 1.);
         #include <colorspace_fragment>
         gl_FragColor.rgb += (rnd(vUv * 1000. + fract(time) * 37.) - .5) * .008;
@@ -333,7 +352,7 @@ async function boot() {
     x.fillStyle = '#1a1b1f'; x.fillRect(bx + 1, fy - 22, bw - 2, 51);
     x.font = `500 14px ${MONO}`; x.fillStyle = '#80848f'; x.textBaseline = 'middle';
     const hints = ui.zoom ? [['↑↓', '고르기'], ['↵', '읽기'], ['esc', '방으로']] : [['click', '모니터를 눌러 글 고르기']];
-    let hx = bx + 170;   // 왼쪽 아래 귀퉁이는 모니터 베젤에 붙은 포스트잇이 가린다
+    let hx = bx + 56;
     hints.forEach(([kk, t]) => { const kw = x.measureText(kk).width + 16; x.fillStyle = '#2a2c32'; roundRect(x, hx, fy - 12, kw, 24, 5); x.fill(); x.fillStyle = '#c9ccd4'; x.fillText(kk, hx + 8, fy + 1); x.fillStyle = '#80848f'; x.font = `500 15px ${SANS}`; x.fillText(t, hx + kw + 8, fy + 1); hx += kw + 8 + x.measureText(t).width + 28; x.font = `500 14px ${MONO}`; });
     x.textAlign = 'right'; x.fillStyle = '#62656c'; x.font = `500 14px ${MONO}`; x.fillText(`${ui.cursor + 1} / ${N}`, bx + bw - 40, fy + 1); x.textAlign = 'left';
   }
@@ -378,40 +397,54 @@ async function boot() {
   }
   let sideDirty = false;
 
-  /* ───────── 카메라: 의자 자리에서 고개를 좌우로 (약 ±120°) 돌려 본다 ───────── */
-  const eye = V(meta.camera.pos);
-  const fwd0 = V(meta.camera.target).sub(eye).normalize();
-  const YAW0 = Math.atan2(fwd0.x, -fwd0.z), PITCH0 = Math.asin(fwd0.y);
-  const YAW_MAX = MathUtils.degToRad(120), PITCH_MIN = MathUtils.degToRad(-38), PITCH_MAX = MathUtils.degToRad(32);
-  const dirOf = (yaw, pitch, out = new Vector3()) => out.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
-  // look: 사용자가 돌린 시선(기준 방향에서 얼마나), cur: 지금 카메라, goal: 가려는 곳
-  const look = { yaw: 0, pitch: 0, vyaw: 0, vpitch: 0 };
-  const cur = { pos: eye.clone(), yaw: YAW0, pitch: PITCH0, fov: meta.camera.vfov }, goal = { pos: eye.clone(), yaw: YAW0, pitch: PITCH0, fov: meta.camera.vfov };
+  /* ───────── 카메라: 상자 둘레를 조금 돌려 보고(끌기), 모니터를 누르면 화면 앞으로 다가간다 ───────── */
+  const CAM = meta.camera, target = V(CAM.target);
+  const YAW_SPAN = rad(42), EL_MIN = rad(10), EL_MAX = rad(58), ZOOM_MAX = 2.4, MON_FOV = 40;
+  // orb: 지금 둘레 자리, og: 가려는 자리 (끌기·휠·키보드가 og를 바꾸고 orb가 부드럽게 따라간다)
+  const orb = { yaw: CAM.yaw, el: CAM.el, zoom: 1 }, og = { yaw: CAM.yaw, el: CAM.el, zoom: 1, vyaw: 0, vel: 0 };
+  const clampOrbit = () => { og.yaw = clamp(og.yaw, CAM.yaw - YAW_SPAN, CAM.yaw + YAW_SPAN); og.el = clamp(og.el, EL_MIN, EL_MAX); og.zoom = clamp(og.zoom, 1, ZOOM_MAX); };
+  // 상자와 받침이 통째로 들어오는 거리 (target에서 가장 먼 귀퉁이를 감싸는 공 기준)
+  const fitR = Math.max(...[0, 1, 2, 3, 4, 5, 6, 7].map(i => new Vector3(i & 1 ? c1.x : c0.x, i & 2 ? c1.y : c0.y - .2, i & 4 ? c1.z : c0.z).distanceTo(target))) + .12;
+  let fitDist = CAM.dist, portrait = false;
+  let zm = 0, push = 0, swayAmp = 0;   // zm: 0 방 전체 ↔ 1 모니터 앞, push: 글을 열 때 화면 속으로 조금 더
   const mCenter = mc[0].clone().add(mc[2]).multiplyScalar(.5);
   const mNormal = new Vector3().subVectors(mc[1], mc[0]).cross(new Vector3().subVectors(mc[3], mc[0])).normalize();
   const mHeight = mc[0].distanceTo(mc[3]);
-  const monitorView = { pos: new Vector3(), yaw: 0, pitch: 0, fov: 40 };
-  let homeFov = meta.camera.vfov, portrait = false;
+  const monitorView = { pos: new Vector3(), look: new Vector3() };
   function fitMonitor() {
     // 화면 폭(또는 높이)이 뷰포트를 거의 채우도록 거리를 잡는다. 아래쪽 버튼 줄 자리는 비워 둔다.
-    const fov = 40, vf = MathUtils.degToRad(fov), hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+    const vf = rad(MON_FOV), hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
     const fill = portrait ? .98 : .9, uiPad = innerHeight > 0 ? (innerHeight - 88) / innerHeight : 1;
     const dW = screenW / 2 / fill / Math.tan(hf / 2), dH = mHeight / 2 / (.94 * uiPad) / Math.tan(vf / 2);
     const d = Math.max(dW, dH, .3);
-    monitorView.pos.copy(mCenter).addScaledVector(mNormal, d);
-    // 휴대폰 세로 화면: 화면을 위쪽으로 올려 아래 버튼 줄과 겹치지 않게
+    // 화면을 정면에서 본다(기울이지 않는다). 휴대폰 세로 화면은 화면을 위쪽으로 올려 아래 버튼 줄과 겹치지 않게
     const shift = portrait ? -Math.tan(vf / 2) * d * .12 : -Math.tan(vf / 2) * d * .03;
-    monitorView.pos.y += shift;
-    const dir = mCenter.clone().sub(monitorView.pos).normalize();
-    monitorView.yaw = Math.atan2(dir.x, -dir.z); monitorView.pitch = Math.asin(dir.y); monitorView.fov = fov;
+    monitorView.pos.copy(mCenter).addScaledVector(mNormal, d); monitorView.pos.y += shift;
+    monitorView.look.copy(mCenter); monitorView.look.y += shift;
     // 줌했을 때 화면 위 글자 크기를 보고 넓은/좁은 구성을 고른다
     const onScreenW = screenW / (2 * d * Math.tan(hf / 2)) * innerWidth;
     const layout = onScreenW >= 820 ? 'wide' : 'compact';
     if (layout !== ui.layout) { ui.layout = layout; keepInView(); drawMain(); }
-    if (ui.zoom) setGoalMonitor();
   }
-  function setGoalHome() { goal.pos.copy(eye); goal.yaw = YAW0 + look.yaw; goal.pitch = PITCH0 + look.pitch; goal.fov = homeFov; }
-  function setGoalMonitor() { goal.pos.copy(monitorView.pos); goal.yaw = monitorView.yaw; goal.pitch = monitorView.pitch; goal.fov = monitorView.fov; }
+  const homePos = new Vector3(), monPos = new Vector3(), lookPt = new Vector3();
+  function placeCamera(now) {
+    const sway = swayAmp * Math.sin(now / 1000 * .3) * .035;
+    const yaw = orb.yaw + sway, el = orb.el, d = fitDist / orb.zoom;
+    homePos.set(Math.cos(el) * Math.sin(yaw), Math.sin(el), Math.cos(el) * Math.cos(yaw)).multiplyScalar(d).add(target);
+    const e = zm * zm * zm * (zm * (zm * 6 - 15) + 10);   // smootherstep
+    monPos.copy(monitorView.pos).addScaledVector(mNormal, -Math.min(.18, monitorView.pos.distanceTo(monitorView.look) * .45) * push);
+    // 멀리서 가까이 갈 때 화면이 일정한 빠르기로 커지도록, 거리의 로그를 따라 움직인다
+    const r = clamp(monPos.distanceTo(mCenter) / Math.max(homePos.distanceTo(mCenter), 1e-3), .001, .999);
+    const f = e <= 0 ? 0 : e >= 1 ? 1 : (1 - Math.pow(r, e)) / (1 - r);
+    camera.position.lerpVectors(homePos, monPos, f);
+    lookPt.lerpVectors(target, monitorView.look, Math.min(1, f * 1.08));
+    camera.lookAt(lookPt);
+    const fov = CAM.vfov + (MON_FOV * (1 - .1 * push) - CAM.vfov) * e, dc = camera.position.distanceTo(target);
+    const near = clamp(dc - 4.5, .05, 50), far = dc + 14;
+    if (Math.abs(camera.fov - fov) > 1e-3 || Math.abs(camera.near - near) > 1e-3) { camera.fov = fov; camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
+    camera.updateMatrixWorld();
+    return e;
+  }
 
   /* ───────── 해상도: 프레임 시간을 보고 스스로 조절 ───────── */
   // 기기 화면 그대로(최대 2배)에서 시작한다. 정말 느릴 때만 내리되 CSS 1픽셀(1배) 아래로는 내리지 않는다 — 흐릿해지면 쓸 수가 없다.
@@ -429,10 +462,9 @@ async function boot() {
     renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
     const W = Math.max(1, Math.round(w * pr)), H = Math.max(1, Math.round(h * pr));
     rtScene.setSize(W, H);
-    rtOut.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1));   // 유리에 비칠 바깥은 반 해상도 (유리 셰이더가 어차피 번지게 한다)
     const qw = Math.max(1, W >> 2), qh = Math.max(1, H >> 2), ew = Math.max(1, W >> 3), eh = Math.max(1, H >> 3);
     rtA.setSize(qw, qh); rtB.setSize(qw, qh); rtC.setSize(ew, eh); rtD.setSize(ew, eh);
-    glassMat.uniforms.res.value.set(W, H);
+    rtS.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1)); rtT.setSize(Math.max(1, W >> 1), Math.max(1, H >> 1));
     finalMat.uniforms.aspect.value = w / h;
     // 모니터 텍스처 해상도는 창 크기와 기기 배율로만 정한다 (3D 해상도가 바뀔 때마다 바꾸지 않는다).
     // 크기가 바뀌면 GPU 쪽 텍스처를 새로 만들어야 한다 — 안 그러면 예전 크기 그림이 겹쳐 남는다.
@@ -442,15 +474,12 @@ async function boot() {
   }
   function resize() {
     camera.aspect = innerWidth / innerHeight; portrait = camera.aspect < 1.15;
-    const hf = 2 * Math.atan(Math.tan(MathUtils.degToRad(meta.camera.vfov) / 2) * meta.camera.aspect);
-    homeFov = portrait ? 66 : Math.max(meta.camera.vfov, MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) / camera.aspect)) * .96);
-    fitMonitor();
-    if (!ui.zoom) setGoalHome();
-    // 세로 화면에서 처음 열면 창 대신 책상과 모니터 쪽을 보게
-    if (portrait && !aimed) { aimed = true; const d = mCenter.clone().sub(eye).normalize(); look.yaw = Math.atan2(d.x, -d.z) - YAW0; look.pitch = Math.asin(d.y) - PITCH0; if (!ui.zoom) setGoalHome(); }
-    applySize(); wake();
+    // 상자가 화면에 통째로 들어오는 거리: 세로·가로 시야 중 좁은 쪽에 맞춘다 (가로 화면은 위아래 HUD 자리만큼 조금 더 물러선다)
+    const vf = rad(CAM.vfov), hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+    fitDist = fitR * (portrait ? .93 : .84) / Math.sin(Math.min(vf * (portrait ? 1 : .92), hf) / 2);
+    camera.updateProjectionMatrix();
+    fitMonitor(); applySize(); wake();
   }
-  let aimed = false;
   addEventListener('resize', resize);
   // 프레임 시간 기록: 수직동기 간격(가장 짧은 간격)보다 많이 길면 해상도를 한 단계 내리고, 오래 여유 있으면 한 단계 올린다
   const perf = { samples: [], vsync: 1000 / 60, lastChange: 0, ceilT: 0 };
@@ -540,8 +569,8 @@ async function boot() {
     const d = scrWorld.map(toPx), moved = hd.prev ? gap(d, hd.prev) : 1e9;
     hd.prev = d; hd.d = d;
     if (!hd.on) {
-      // 줌이 거의 끝나면(목표까지 2cm 안쪽) 띄운다
-      if (cur.pos.distanceToSquared(goal.pos) > 4e-4 || Math.abs(cur.fov - goal.fov) > 1) return;
+      // 줌이 끝나면 띄운다
+      if (zm < 1) return;
       hd.on = true; paintHD(d); texDirty = true;
       hd.cv.style.transition = 'opacity .14s'; hd.cv.style.opacity = '1';
       return;
@@ -560,15 +589,18 @@ async function boot() {
   }
 
   /* ───────── 눌러서 가는 물건들 ───────── */
+  const HB = meta.hotspots || {}, hbox = (k, pad = .02) => new Box3(V(HB[k][0]), V(HB[k][1])).expandByScalar(pad);
   const hot = [
-    { id: 'monitor', box: new Box3().setFromObject(mainMesh).expandByScalar(.02), tip: ['모니터', '글 목록 보기'], go: () => zoomIn() },
-    { id: 'bookcase', box: new Box3(V(meta.hotspots.bookcase[0]), V(meta.hotspots.bookcase[1])), tip: ['책장', '주제별로 보기'], go: () => leave(LINKS.tags) },
-    { id: 'about', box: new Box3(...(meta.hotspots.about || meta.hotspots.cork).map(V)).expandByScalar(.03), tip: meta.hotspots.about ? ['액자', '소개'] : ['코르크 보드', '소개'], go: () => leave(LINKS.about) }
-  ].filter(h => h.id === 'monitor' || h.go);
+    { id: 'monitor', box: new Box3().setFromObject(mainMesh).expandByScalar(.04), tip: ['모니터', '글 목록 보기'], go: () => zoomIn() },
+    HB.bookcase && LINKS.tags && { id: 'bookcase', box: hbox('bookcase'), tip: ['책장', '주제별로 보기'], go: () => leave(LINKS.tags) },
+    HB.about && LINKS.about && { id: 'about', box: hbox('about'), tip: ['화이트보드', '소개'], go: () => leave(LINKS.about) },
+    HB.github && LINKS.github && { id: 'github', box: hbox('github'), tip: ['서버 랙', 'GitHub'], go: () => leave(LINKS.github) }
+  ].filter(Boolean);
 
   /* ───────── 상호작용 ───────── */
   const ray = new Raycaster(), ndc = new Vector2(9, 9), hit = new Vector3();
-  let needPick = false, hover = null, drag = null, lastInput = performance.now(), touchy = isMobile;
+  let needPick = false, hover = null, drag = null, pinch = null, lastInput = performance.now(), touchy = isMobile;
+  const pointers = new Map();
   const tip = $('#tip');
   const setNdc = e => ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   function pick() {
@@ -594,30 +626,39 @@ async function boot() {
     tip.hidden = !(r.kind === 'hot' && !touchy);
     if (r.kind === 'hot') { tip.querySelector('b').textContent = r.h.tip[0]; tip.querySelector('span').textContent = r.h.tip[1]; }
   }
+  const pinchDist = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   canvas.addEventListener('pointerdown', e => {
     touchy = e.pointerType !== 'mouse'; lastInput = performance.now(); wake();
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && !ui.zoom) { pinch = { d: pinchDist(), z: og.zoom }; if (drag) drag.moved = true; return; }   // 두 손가락: 벌려서 가까이
     drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, id: e.pointerId };
-    look.vyaw = look.vpitch = 0;
+    og.vyaw = og.vel = 0;
   });
   addEventListener('pointermove', e => {
     lastInput = performance.now(); wake();
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pointers.size === 2) { og.zoom = pinch.z * pinchDist() / Math.max(pinch.d, 1); clampOrbit(); return; }
     if (e.target === canvas) { setNdc(e); needPick = true; tip.style.transform = `translate(${e.clientX + 16}px, ${e.clientY + 18}px)`; }
     if (!drag || drag.id !== e.pointerId) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
     if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 6) { drag.moved = true; canvas.setPointerCapture?.(e.pointerId); canvas.style.cursor = 'grabbing'; tip.hidden = true; }
     if (!drag.moved || ui.zoom) return;
-    // 끌면 방을 잡아 돌리는 느낌: 오른쪽으로 끌면 시선은 왼쪽으로
-    const k = MathUtils.degToRad(camera.fov) / innerHeight * 1.05;
-    look.yaw = clamp(look.yaw - dx * k, -YAW_MAX, YAW_MAX); look.pitch = clamp(look.pitch + dy * k, PITCH_MIN - PITCH0, PITCH_MAX - PITCH0);
+    // 끌면 상자를 잡아 돌리는 느낌: 오른쪽으로 끌면 앞면이 오른쪽으로, 아래로 끌면 윗면이 보인다
+    const k = 2.6 / Math.max(innerWidth, 480) / Math.sqrt(orb.zoom);
+    og.yaw -= dx * k; og.el += dy * k; clampOrbit();
     const dt = Math.max(8, performance.now() - drag.t) / 1000; drag.t = performance.now();
-    look.vyaw = -dx * k / dt; look.vpitch = dy * k / dt;
-    setGoalHome();
+    og.vyaw = -dx * k / dt; og.vel = dy * k / dt;
   });
+  const endPointer = e => {
+    pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null;
+    if (!drag || drag.id !== e.pointerId) return null;
+    const d = drag; drag = null; canvas.style.cursor = ''; return d;
+  };
+  addEventListener('pointercancel', endPointer);
   addEventListener('pointerup', e => {
-    if (!drag || drag.id !== e.pointerId) return;
-    const d = drag; drag = null; canvas.style.cursor = '';
-    if (d.moved) { if (performance.now() - d.t > 80) look.vyaw = look.vpitch = 0; return; }
-    look.vyaw = look.vpitch = 0;
+    const d = endPointer(e); if (!d) return;
+    if (d.moved) { if (performance.now() - d.t > 80) og.vyaw = og.vel = 0; return; }
+    og.vyaw = og.vel = 0;
     if (e.target !== canvas) return;
     setNdc(e); const r = pick();
     if (ui.zoom) {
@@ -630,8 +671,10 @@ async function boot() {
   canvas.addEventListener('wheel', e => {
     e.preventDefault(); lastInput = performance.now(); wake();
     if (ui.zoom) { wheelAcc += e.deltaY; const step = e.deltaMode === 1 ? 1 : 50; while (Math.abs(wheelAcc) >= step) { const s = Math.sign(wheelAcc); wheelAcc -= s * step; ui.top = clamp(ui.top + s, 0, Math.max(0, N - visibleRows())); ui.cursor = clamp(ui.cursor, ui.top, ui.top + visibleRows() - 1); } drawMain(); syncBar(); return; }
-    const k = MathUtils.degToRad(camera.fov) / innerHeight * .8;
-    look.yaw = clamp(look.yaw + (e.shiftKey ? e.deltaY : e.deltaX || e.deltaY) * k, -YAW_MAX, YAW_MAX); setGoalHome();
+    // 휠: 상자에 가까이·멀리 (옆으로 굴리면 돌린다)
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) og.yaw += e.deltaX * .0015;
+    else og.zoom *= Math.exp(-e.deltaY * (e.deltaMode === 1 ? .05 : .0016));
+    clampOrbit();
   }, { passive: false });
   let wheelAcc = 0;
 
@@ -652,9 +695,13 @@ async function boot() {
       return;
     }
     if (inField) return;
-    if (k === 'Enter' || k === ' ' || k === 'ArrowDown') { e.preventDefault(); zoomIn(); }
-    else if (k === 'ArrowLeft' || k === 'a') { look.yaw = clamp(look.yaw - .35, -YAW_MAX, YAW_MAX); setGoalHome(); }
-    else if (k === 'ArrowRight' || k === 'd') { look.yaw = clamp(look.yaw + .35, -YAW_MAX, YAW_MAX); setGoalHome(); }
+    if (k === 'Enter' || k === ' ') { e.preventDefault(); zoomIn(); }
+    else if (k === 'ArrowLeft' || k === 'a') { og.yaw -= .28; clampOrbit(); }
+    else if (k === 'ArrowRight' || k === 'd') { og.yaw += .28; clampOrbit(); }
+    else if (k === 'ArrowUp' || k === 'w') { e.preventDefault(); og.el += .16; clampOrbit(); }
+    else if (k === 'ArrowDown' || k === 's') { e.preventDefault(); og.el -= .16; clampOrbit(); }
+    else if (k === '+' || k === '=') { og.zoom *= 1.25; clampOrbit(); }
+    else if (k === '-') { og.zoom /= 1.25; clampOrbit(); }
   });
 
   /* ───────── 고르기, 줌, 열기 ───────── */
@@ -673,26 +720,24 @@ async function boot() {
   }
   function zoomIn() {
     if (ui.zoom) return;
-    ui.zoom = true; ui.armed = -1; root.classList.add('reading'); setGoalMonitor(); keepInView(); drawMain(); syncBar(); setHover({ kind: 'none' });
+    ui.zoom = true; ui.armed = -1; root.classList.add('reading'); keepInView(); drawMain(); syncBar(); setHover({ kind: 'none' });
     tip.hidden = true;
   }
   function zoomOut() {
     if (!ui.zoom) return;
-    ui.zoom = false; root.classList.remove('reading'); setGoalHome(); drawMain(); hover = null;
+    ui.zoom = false; root.classList.remove('reading'); drawMain(); hover = null;
   }
   let leaving = false;
   function leave(url) {
     if (!url || leaving) return; leaving = true;
     const t0 = performance.now(), from = finalMat.uniforms.fade.value;
     fadeTo = { t0, from, to: 1, dur: reduce ? 1 : 320, then: () => { location.href = url; } };
-    // 화면 속으로 조금 더 들어간다
-    if (ui.zoom) goal.pos.addScaledVector(mNormal, -Math.min(.18, goal.pos.distanceTo(mCenter) * .45)), goal.fov = monitorView.fov * .9;
     wake();
   }
   function openPost() { if (N) leave(href(posts[ui.cursor])); }
   let fadeTo = null;
   // 뒤로 가기로 돌아왔을 때(bfcache) 어두운 막을 걷고 모니터 앞에서 다시 시작
-  addEventListener('pageshow', e => { if (!e.persisted) return; leaving = false; fadeTo = null; finalMat.uniforms.fade.value = 0; if (ui.zoom) { setGoalMonitor(); cur.pos.copy(goal.pos); cur.fov = goal.fov; } wake(); });
+  addEventListener('pageshow', e => { if (!e.persisted) return; leaving = false; fadeTo = null; finalMat.uniforms.fade.value = 0; push = 0; if (ui.zoom) zm = 1; wake(); });
   $('#post-back').addEventListener('click', () => zoomOut());
   $('#post-prev').addEventListener('click', () => setCursor(ui.cursor - 1));
   $('#post-next').addEventListener('click', () => setCursor(ui.cursor + 1));
@@ -705,41 +750,45 @@ async function boot() {
   root.classList.remove('loading'); root.classList.add('ready');
   hitchUntil = performance.now() + 2000;   // 처음 몇 초(셰이더 준비, 텍스처 업로드)는 해상도 판단에서 뺀다
   drawMain(); drawSide(); syncBar(); resize();
-  cur.pos.copy(goal.pos); cur.yaw = goal.yaw; cur.pitch = goal.pitch; cur.fov = goal.fov;
   document.fonts.ready.then(() => { drawMain(); drawSide(); });
-  const frustum = new Frustum(), pm = new Matrix4(), dir = new Vector3(), tgt = new Vector3();
+  const chairMat = chair && chair.material;
   function wake() { if (running && !raf) raf = requestAnimationFrame(frame); }
   function frame(now) {
     raf = 0; if (!running) return;
     const dtMs = now - last, dt = Math.min(.05, dtMs / 1000); last = now;
+    const zt = ui.zoom ? 1 : 0;
+    const orbMoving = Math.abs(og.yaw - orb.yaw) > 1e-4 || Math.abs(og.el - orb.el) > 1e-4 || Math.abs(og.zoom - orb.zoom) > 1e-4;
     // 가만히 있으면(4초) 30fps로 쉰다
-    const idle = now - lastInput > 4000 && !drag && !fadeTo && Math.abs(goal.yaw - cur.yaw) < 1e-3 && cur.pos.distanceToSquared(goal.pos) < 1e-6;
+    const idle = now - lastInput > 4000 && !drag && !fadeTo && zm === zt && !orbMoving;
     if (idle && (skip = !skip)) { raf = requestAnimationFrame(frame); return; }
     if (!idle) adapt(now, dtMs);
     // 손을 뗀 뒤 살짝 미끄러지는 관성
-    if (!drag && (Math.abs(look.vyaw) > 1e-3 || Math.abs(look.vpitch) > 1e-3) && !ui.zoom) {
-      look.yaw = clamp(look.yaw + look.vyaw * dt, -YAW_MAX, YAW_MAX); look.pitch = clamp(look.pitch + look.vpitch * dt, PITCH_MIN - PITCH0, PITCH_MAX - PITCH0);
-      const f = Math.exp(-dt * 5); look.vyaw *= f; look.vpitch *= f; setGoalHome();
+    if (!drag && !pinch && (Math.abs(og.vyaw) > 1e-3 || Math.abs(og.vel) > 1e-3) && !ui.zoom) {
+      og.yaw += og.vyaw * dt; og.el += og.vel * dt; clampOrbit();
+      const f = Math.exp(-dt * 5); og.vyaw *= f; og.vel *= f;
     }
-    const kPos = 1 - Math.exp(-dt * (reduce ? 30 : ui.zoom || leaving ? 3.6 : 4.2)), kRot = 1 - Math.exp(-dt * (reduce ? 30 : drag ? 18 : 6));
-    cur.pos.lerp(goal.pos, kPos); cur.yaw += (goal.yaw - cur.yaw) * kRot; cur.pitch += (goal.pitch - cur.pitch) * kRot; cur.fov += (goal.fov - cur.fov) * kPos;
-    camera.position.copy(cur.pos); camera.lookAt(tgt.copy(cur.pos).add(dirOf(cur.yaw, cur.pitch, dir)));
-    if (Math.abs(camera.fov - cur.fov) > 1e-3) { camera.fov = cur.fov; camera.updateProjectionMatrix(); }
-    camera.updateMatrixWorld();
+    const kO = 1 - Math.exp(-dt * (reduce ? 40 : drag ? 22 : 8));
+    orb.yaw += (og.yaw - orb.yaw) * kO; orb.el += (og.el - orb.el) * kO; orb.zoom += (og.zoom - orb.zoom) * kO;
+    // 모니터로 다가가기·물러나기: 정해진 시간 동안 (가까이 갈 때 1.1초, 나올 때 0.9초)
+    if (zm !== zt) zm = reduce ? zt : clamp(zm + (zt - zm > 0 ? dt / 1.1 : -dt / .9), 0, 1);
+    if (leaving && ui.zoom) push = Math.min(1, push + dt / .32);
+    // 손대지 않으면 상자가 아주 천천히 좌우로 흔들린다 (유리에 비친 빛이 움직인다)
+    const still = !reduce && !drag && !ui.zoom && now - lastInput > 1500;
+    swayAmp += ((still ? 1 : 0) - swayAmp) * (1 - Math.exp(-dt * 1.5));
+    const e = placeCamera(now);
     updateHD();
     // 마우스가 움직였거나 카메라가 움직이는 동안에만 무엇을 가리키는지 다시 본다 (키보드로 고른 줄을 마우스 위치가 덮어쓰지 않게)
-    const camMoving = cur.pos.distanceToSquared(goal.pos) > 1e-6 || Math.abs(goal.yaw - cur.yaw) > 1e-3;
+    const camMoving = orbMoving || zm !== zt;
     if (ndc.x < 2 && !drag && (needPick || (camMoving && !ui.zoom))) { needPick = false; setHover(pick()); }
-    // 눈에 보이는 것만 갱신
-    frustum.setFromProjectionMatrix(pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    const glassOn = frustum.intersectsBox(glassBox), sideOn = frustum.intersectsObject(sideMesh);
-    ledT -= dt; if (ledT < 0) { ledT = .07; const a = ledCol.array; ledBase.forEach((c, i) => { const on = Math.random() < (i === (ui.zoom ? 14 - (ui.cursor % 15) : -1) ? .45 : .82) ? 1 : .12; a[i * 3] = c[0] * on; a[i * 3 + 1] = c[1] * on; a[i * 3 + 2] = c[2] * on; }); ledCol.needsUpdate = true; }
-    tickTerm(dt, sideOn); if (sideOn && sideDirty) { sideDirty = false; drawSide(); }
+    ledT -= dt; if (ledT < 0) { ledT = .07; const a = ledCol.array; ledBase.forEach((c, i) => { const on = Math.random() < (i === (ui.zoom ? LEDS.length - 1 - (ui.cursor % LEDS.length) : -1) ? .45 : .82) ? 1 : .12; a[i * 3] = c[0] * on; a[i * 3 + 1] = c[1] * on; a[i * 3 + 2] = c[2] * on; }); ledCol.needsUpdate = true; }
+    tickTerm(dt, true); if (sideDirty) { sideDirty = false; drawSide(); }
     minuteT -= dt; if (minuteT < 0) { minuteT = 15; drawMain(); }
     if (fadeTo) { const t = Math.min(1, (now - fadeTo.t0) / fadeTo.dur); finalMat.uniforms.fade.value = fadeTo.from + (fadeTo.to - fadeTo.from) * t * t; if (t >= 1) { const f = fadeTo; fadeTo = null; f.then(); } }
-    // 1) 유리가 보이면 바깥만 반 해상도로  2) 장면  3) 번짐  4) 합성
-    glass.forEach(g => g.visible = glassOn);
-    if (glassOn) { camera.layers.set(1); renderer.setRenderTarget(rtOut); renderer.render(scene, camera); camera.layers.set(0); glassMat.uniforms.time.value = now / 1000; }
+    // 모니터로 다가가면 의자와 유리가 사라진다 (휴대폰 세로 화면에서는 카메라가 의자 뒤에 선다)
+    if (chairMat) { const o = 1 - clamp((e - .08) / .35, 0, 1); chair.visible = o > .01; if (chairMat.transparent !== (o < 1)) { chairMat.transparent = o < 1; chairMat.needsUpdate = true; } chairMat.opacity = o; }
+    glassMat.uniforms.k.value = 1 - clamp(e * 1.6, 0, 1); glass.visible = e < .62;
+    const tilt = (reduce ? .6 : .85) * (1 - e); finalMat.uniforms.tilt.value = tilt;
+    // 1) 장면  2) 밝은 곳 번짐  3) 위아래 흐림용 반 해상도 판  4) 합성
     renderer.setRenderTarget(rtScene); renderer.render(scene, camera);
     brightMat.uniforms.t.value = rtScene.texture; brightMat.uniforms.texel.value.set(1 / rtScene.width, 1 / rtScene.height); pass(brightMat, rtA);
     blurMat.uniforms.t.value = rtA.texture; blurMat.uniforms.dir.value.set(1 / rtA.width, 0); pass(blurMat, rtB);
@@ -747,6 +796,11 @@ async function boot() {
     downMat.uniforms.t.value = rtA.texture; downMat.uniforms.texel.value.set(1 / rtA.width, 1 / rtA.height); pass(downMat, rtC);
     blurMat.uniforms.t.value = rtC.texture; blurMat.uniforms.dir.value.set(1.5 / rtC.width, 0); pass(blurMat, rtD);
     blurMat.uniforms.t.value = rtD.texture; blurMat.uniforms.dir.value.set(0, 1.5 / rtC.height); pass(blurMat, rtC);
+    if (tilt > .01) {
+      downMat.uniforms.t.value = rtScene.texture; downMat.uniforms.texel.value.set(1 / rtScene.width, 1 / rtScene.height); pass(downMat, rtS);
+      blurMat.uniforms.t.value = rtS.texture; blurMat.uniforms.dir.value.set(1.6 / rtS.width, 0); pass(blurMat, rtT);
+      blurMat.uniforms.t.value = rtT.texture; blurMat.uniforms.dir.value.set(0, 1.6 / rtS.height); pass(blurMat, rtS);
+    }
     finalMat.uniforms.time.value = reduce ? 0 : now / 1000; pass(finalMat, null);
     raf = requestAnimationFrame(frame);
   }
@@ -754,7 +808,8 @@ async function boot() {
     pause() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; if (hd.on) hideHD(); },
     resume() { if (running) return; running = true; last = performance.now(); lastInput = last; resize(); wake(); },
     // 확인용
-    renderer, camera, ui, zoomIn, zoomOut, setCursor, look, setLook(y, p = 0) { look.yaw = y; look.pitch = p; setGoalHome(); cur.yaw = goal.yaw; cur.pitch = goal.pitch; wake(); },
+    renderer, camera, ui, zoomIn, zoomOut, setCursor, orbit: og, home: CAM,
+    setOrbit(yaw = CAM.yaw, el = CAM.el, zoom = 1) { og.yaw = yaw; og.el = el; og.zoom = zoom; clampOrbit(); Object.assign(orb, { yaw: og.yaw, el: og.el, zoom: og.zoom }); wake(); },
     get pr() { return pr; }
   };
   window.__room = api;

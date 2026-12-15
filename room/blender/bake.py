@@ -1,8 +1,9 @@
 # room.blend 을 열어 정적 물체를 구역별 묶음으로 합치고, Cycles로 빛(반사 포함)을 라이트맵에 구운 뒤 glTF로 내보낸다.
 # 실행: blender -b --python bake.py -- [--samples 256] [--only desk] [--noexport 1] [--scale 1]
-#  - 카메라 자리가 고정이라(고개만 돌린다) 반사광도 카메라 자리에서 본 대로 굽는다 (view_from = ACTIVE_CAMERA).
-#  - 라이트맵 해상도는 카메라에서 보이는 만큼 나눠 준다: 가까운 면은 크게, 먼 면은 작게, 등진 면은 아주 작게.
-#  - 카메라 쪽을 한 번도 향하지 않는 면은 내보내기 전에 지운다 (파일 크기와 라이트맵 낭비 줄이기).
+#  - --only a,b 로 일부 묶음만 다시 구우면 나머지 묶음은 지난번 UV(out/bake/uvl_*.npy)를 그대로 쓴다.
+#  - 반사광은 처음 보는 자리(home 카메라)에서 본 대로 굽는다 (view_from = ACTIVE_CAMERA). 웹에서는 그 둘레를 조금만 돌려 본다.
+#  - 라이트맵 해상도는 바깥에서 보이는 면에 고르게 주고, 모니터 둘레(다가가면 크게 보이는 곳)에 더 준다.
+#  - 돌려 볼 수 있는 범위와 모니터 앞 어느 자리에서도 등지는 면은 내보내기 전에 지운다 (파일 크기와 라이트맵 낭비 줄이기).
 import os as _os, sys as _sys
 HERE = _os.path.dirname(_os.path.abspath(__file__)) + '/'
 import bpy, bmesh, json, time, math, os
@@ -16,35 +17,36 @@ S = bpy.context.scene
 if HERE not in _sys.path: _sys.path.insert(0, HERE)
 from lib import use_gpu
 
-EXCLUDE = {'glass_l', 'glass_r', 'city', 'mon_main_screen', 'mon_side_screen', 'cam'}
+EXCLUDE = {'mon_main_screen', 'mon_side_screen', 'cam'}
 # 묶음 이름 → 이름 접두사. 위에서부터 먼저 맞는 묶음으로 간다.
 GROUPS = [
-    ('n1', ('n1_', 'books_n1', 'brass_rail', 'rail_bracket', 'ladder_', 'lights_n1', 'pothos_n1')),
-    ('nook', ('nook_', 'books_nook', 'corbel_', 'wallframe', 'note_', 'lights_nook', 'pothos_nook')),
-    ('e1', ('e1_', 'books_e1', 'lights_e1', 'pothos_e1', 'flamp_', 'stable_', 'globe')),
-    ('s1w', ('s1_', 'books_s1', 'w2_', 'books_w2', 'door_')),
-    ('ceiling', ('ceiling', 'beam_', 'coffer_', 'crown_')),
-    ('floor', ('floor', 'rug', 'chair_', 'pc_')),
-    ('shell', ('wall_', 'wain_', 'base_', 'rail_', 'stile_', 'railp_', 'win_', 'sash_', 'muntin_', 'sconce_', 'rack_')),
-    ('desk', ('desk_', 'mon_', 'riser', 'deskmat', 'kb_', 'mouse', 'notebook', 'pen', 'lamp_', 'mug', 'coaster', 'laptop_', 'sticky', 'books_desk', 'snake_')),
+    ('table', ('table_',)),
+    ('shell', ('shell_',)),
+    ('floor', ('floor_', 'rug')),
+    ('chair', ('chair_',)),      # 모니터로 다가갈 때 웹에서 따로 흐리게 지우려고 혼자 둔다
+    ('wall', ('ns_', 'ws_', 'peg_', 'wb_', 'note_wall', 'note_peg', 'poster_')),
+    ('stuff', ('bc_', 'rack_', 'fl_')),
+    ('desk', ('desk_', 'mon_', 'kb_', 'mouse', 'lamp_', 'dk_', 'pc_', 'note_mon')),
 ]
 NAMES = [g for g, _ in GROUPS]
-SIZE = {'desk': 4096, 'n1': 4096, 'nook': 4096, 'e1': 4096, 's1w': 4096, 'ceiling': 1024}
+SIZE = {'desk': 4096, 'wall': 4096, 'stuff': 4096, 'chair': 1024, 'table': 1024}
 # 글자·그림이 있는 작은 판은 라이트맵을 더 준다 (재질 이름 접두사 → 배율)
-BOOST = {'note': 3., 'print': 2.5, 'screen_right': 2.5, 'laptop_screen': 2., 'rack_unit': 1.6, 'keycap': 1.4}
+BOOST = {'leaf': 1.4, 'note': 2.2, 'print_board': 2.2, 'print_poster': 1.5, 'rack_unit': 1.5, 'keys': 1.3, 'tabletop': .5}
 def group_of(n):
     if n in EXCLUDE: return None
     for g, pre in GROUPS:
         if n.startswith(pre): return g
     print('묶음 없음 → desk:', n); return 'desk'
 
-# 카메라 자리와, 모니터로 다가갈 때 지나는 자리들 (보이는 면 판단용)
+# 유리 상자는 웹에서 따로 그린다 (굽는 빛에 끼어들지 않게 지운다)
+for o in [o for o in S.objects if o.name.startswith('case_')]: bpy.data.objects.remove(o)
+# 보이는 면 판단용 자리들: 바깥에서 돌려 보는 둘레(멀리)와 모니터로 다가간 자리(가까이)
 EYE = Vector(S['eye'])
+ORBIT = [Vector(v) for v in S['views_orbit']] + [EYE]
+ZOOM = [Vector(v) for v in S['views_zoom']]
+VIEWS = ORBIT + ZOOM
 scr = bpy.data.objects['mon_main_screen']
 mc = scr.matrix_world @ (sum((v.co for v in scr.data.vertices), Vector()) / len(scr.data.vertices))
-mn = (scr.matrix_world.to_3x3() @ scr.data.polygons[0].normal).normalized()
-if mn.dot(EYE - mc) < 0: mn = -mn
-VIEWS = [EYE] + [mc + mn * d for d in (.3, .55, .9, 1.4)]
 
 # 부모를 풀고 묶음별로 합친다
 for o in S.objects:
@@ -67,16 +69,18 @@ for g, objs in groups.items():
     merged[g] = ob
 
 def visibility(ob):
-    """면마다 (보이는 무게, 아무 자리에서도 등지는지). 무게는 가장 가까운 시점 거리의 역수."""
+    """면마다 (보이는 무게, 어느 자리에서도 등지는지). 바깥 둘레에서는 어디나 비슷한 크기로 보이므로 무게가 고르고,
+    모니터 가까이(다가갔을 때 크게 보이는 곳)만 더 준다."""
     me = ob.data; mw = ob.matrix_world; nm = mw.to_3x3()
     out = []
     for p in me.polygons:
         c = mw @ p.center; n = (nm @ p.normal).normalized()
-        front = [v for v in VIEWS if n.dot(v - c) > 1e-4]
-        if not front: out.append((.04, True)); continue
-        d = min((v - c).length for v in front)
-        facing = max(n.dot((v - c).normalized()) for v in front)
-        w = 1 / max(d, .45) * (.35 + .65 * max(facing, 0) ** .5)
+        fo = [n.dot((v - c).normalized()) for v in ORBIT]; fz = [n.dot((v - c).normalized()) for v in ZOOM]
+        fo = max(fo); fz = max(fz)
+        if fo <= 1e-4 and fz <= 1e-4: out.append((.04, True)); continue
+        w = (.5 + .5 * max(fo, 0) ** .5) if fo > 1e-4 else .35
+        d = (c - mc).length
+        if fz > .05 and d < 1.1: w = max(w, .6) * (1 + 1.2 * (1 - d / 1.1))
         out.append((w, False))
     return out
 
@@ -85,7 +89,7 @@ def lightmap_uv(ob):
     uv = me.uv_layers.new(name='bake'); me.uv_layers.active = uv
     bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); bpy.context.view_layer.objects.active = ob
     bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
-    bpy.ops.uv.smart_project(angle_limit=math.radians(55), island_margin=.002, area_weight=0., scale_to_bounds=False)
+    bpy.ops.uv.smart_project(angle_limit=math.radians(55), island_margin=.003, area_weight=0., scale_to_bounds=False)
     bpy.ops.object.mode_set(mode='OBJECT')
     # 섬마다 보이는 무게에 맞춰 크기를 바꾼다 (면적 비율 = 무게², 즉 한 변은 무게에 비례)
     vis = visibility(ob)
@@ -115,15 +119,31 @@ def lightmap_uv(ob):
         for l in loops: l[lay].uv = cen + (l[lay].uv - cen) * w
     bm.to_mesh(me); bm.free()
     bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
-    try: bpy.ops.uv.pack_islands(rotate=True, margin=.0015, scale=True, shape_method='AABB')
-    except TypeError: bpy.ops.uv.pack_islands(rotate=True, margin=.0015)
+    try: bpy.ops.uv.pack_islands(rotate=True, margin=.003, scale=True, shape_method='AABB')
+    except TypeError: bpy.ops.uv.pack_islands(rotate=True, margin=.003)
     bpy.ops.object.mode_set(mode='OBJECT')
     return vis
 
+# UV 펴기는 섬이 많은 묶음에서 실행할 때마다 조금씩 다르게 나온다 (작은 섬 자리가 바뀐다). 그래서 편 결과를 묶음마다 적어 두고,
+# --only 로 일부만 다시 구울 때 나머지 묶음은 지난번 UV를 그대로 되살린다. 안 그러면 예전 텍스처와 새 UV가 어긋나 작은 물체에 엉뚱한 색이 묻는다.
+import numpy as _np
+ONLY = [x for x in A['only'].split(',') if x]
 VIS = {}
 for g, ob in merged.items():
-    t = time.time(); VIS[g] = lightmap_uv(ob)
+    t = time.time(); keep = f"{A['out']}/uvl_{g}.npy"
+    if ONLY and g not in ONLY:
+        if not os.path.exists(keep) or len(_np.load(keep)) != len(ob.data.loops) * 2:
+            _sys.exit(f"묶음 '{g}' 의 형태가 지난번과 다르거나 지난 UV가 없다. --only 에 넣어 함께 굽거나, --only 없이 전부 다시 굽는다.")
+        ob.data.uv_layers.new(name='bake').data.foreach_set('uv', _np.load(keep)); ob.data.uv_layers.active = ob.data.uv_layers['bake']
+        VIS[g] = visibility(ob); print(g, '지난 UV 그대로', flush=True); continue
+    VIS[g] = lightmap_uv(ob)
+    flat = _np.empty(len(ob.data.loops) * 2, dtype='float32'); ob.data.uv_layers['bake'].data.foreach_get('uv', flat); _np.save(keep, flat)
     print(g, len(ob.data.polygons), 'faces', round(time.time() - t, 1), 's', flush=True)
+
+# 묶음마다 UV 삼각형을 적어 둔다. pack.py가 이걸로 섬 바깥(여백)을 가려내, 노이즈 제거 때 여백에 스민 얼룩을 섬 안쪽 색으로 다시 채운다
+for g, ob in merged.items():
+    me = ob.data; me.calc_loop_triangles(); uvd = me.uv_layers['bake'].data
+    _np.save(f"{A['out']}/uv_{g}.npy", _np.array([[uvd[l].uv[:] for l in t.loops] for t in me.loop_triangles], dtype='float32'))
 
 # 굽기: 직접광 + 간접광 + 반사(카메라 자리에서) + 발광
 print('device', use_gpu(S) if A['device'] != 'CPU' else 'CPU')
@@ -139,7 +159,7 @@ try: S.render.bake.view_from = 'ACTIVE_CAMERA' if A['view'] == 'camera' else 'AB
 except Exception as e: print('view_from', e)
 S.camera.location = EYE
 for g, ob in merged.items():
-    if A['only'] and g != A['only']: continue
+    if ONLY and g not in ONLY: continue
     size = int(SIZE.get(g, 2048) * float(A['scale']))
     img = bpy.data.images.new('bake_' + g, size, size, float_buffer=True)
     for slot in ob.material_slots:
@@ -151,7 +171,7 @@ for g, ob in merged.items():
         n.select = True; m.node_tree.nodes.active = n
     bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); bpy.context.view_layer.objects.active = ob
     t = time.time()
-    bpy.ops.object.bake(type='COMBINED', pass_filter={'DIRECT', 'INDIRECT', 'DIFFUSE', 'GLOSSY', 'TRANSMISSION', 'EMIT'}, use_clear=True, margin=8, uv_layer='bake')
+    bpy.ops.object.bake(type='COMBINED', pass_filter={'DIRECT', 'INDIRECT', 'DIFFUSE', 'GLOSSY', 'TRANSMISSION', 'EMIT'}, use_clear=True, margin=max(6, size // 340), uv_layer='bake')   # 섬 사이 틈(0.3%)만큼 색을 번지게 해, 멀리서 볼 때(밉맵) 이웃 섬 색이 스미지 않게
     print('baked', g, size, round(time.time() - t, 1), 's', flush=True)
     img.filepath_raw = f"{A['out']}/bake_{g}.exr"; img.file_format = 'OPEN_EXR'; img.save()
     bpy.data.images.remove(img)
