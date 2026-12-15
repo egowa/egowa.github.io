@@ -6,22 +6,22 @@
 <html lang="ko" data-assets="{{ "room/" | relURL }}">
 <head>
 {{ partial "head.html" . }}
-<meta name="claude:search" content="비 오는 밤, 책장으로 둘러싼 서재의 모퉁이 책상을 3D로 보여 주는 개인 블로그 첫 화면입니다. 끌어서 방을 둘러보고, 모니터를 누르면 카메라가 다가가 화면 속 글 목록에서 키보드나 마우스로 글을 골라 들어갑니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
+<meta name="claude:search" content="유리 상자에 담긴 장난감 같은 작업실을 3D 미니어처로 보여 주는 개인 블로그 첫 화면입니다. 끌어서 상자를 돌려 보고, 모니터를 누르면 카메라가 다가가 화면 속 글 목록에서 키보드나 마우스로 글을 골라 들어갑니다. 그래픽이 약한 기기에서는 같은 글 목록을 담은 단정한 한 단 페이지가 나옵니다.">
 {{- /* 방 파일은 app.js 를 기다리지 않고 바로 받기 시작한다 (#list 로 바로 온 경우는 받지 않음). 구운 텍스처 목록은 scene.json 에서 */}}
 {{- $scene := os.ReadFile "themes/egowa-room/static/room/scene.json" | transform.Unmarshal -}}
-<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head,m=matchMedia('(pointer: coarse)').matches||Math.min(screen.width,screen.height)<700;[['scene.json','fetch'],['room.glb','fetch'],{{ range $scene.bake_groups }}['bake_{{ . }}'+({{ if in ($scene.mobile_tex | default slice) . }}m{{ else }}false{{ end }}?'_m':'')+'.webp','image'],{{ end }}['city.webp','image'],['drops.webp','image']].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f;l.crossOrigin='anonymous';h.appendChild(l)})}</script>
+<script>if(location.hash==='#list')document.documentElement.classList.add('static');else{const a='{{ "room/" | relURL }}',h=document.head,m=matchMedia('(pointer: coarse)').matches||Math.min(screen.width,screen.height)<700;[['scene.json','fetch'],['room.glb','fetch'],{{ range $scene.bake_groups }}['bake_{{ . }}'+({{ if in ($scene.mobile_tex | default slice) . }}m{{ else }}false{{ end }}?'_m':'')+'.webp','image'],{{ end }}].forEach(([f,t])=>{const l=document.createElement('link');l.rel='preload';l.as=t;l.href=a+f;l.crossOrigin='anonymous';h.appendChild(l)})}</script>
 {{- $css := resources.Get "css/room.css" | minify | fingerprint }}
 <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
 </head>
 <body>
-<canvas id="room" tabindex="-1" aria-label="비 오는 밤, 책장으로 둘러싼 서재의 모퉁이 책상. 끌어서 둘러보고, 모니터를 누르면 글 목록이 떠요."></canvas>
+<canvas id="room" tabindex="-1" aria-label="유리 상자에 담긴 작은 작업실. 끌어서 돌려 보고, 모니터를 누르면 글 목록이 떠요."></canvas>
 <canvas id="screen-hd" aria-hidden="true"></canvas>
 <div class="hud">
   <header class="top">
     <a class="mark" href="{{ "" | relURL }}">egowa</a>
     <nav aria-label="사이트"><a href="#list" id="to-list">글 목록</a><a href="{{ "about/" | relURL }}">소개</a><a href="{{ "index.xml" | relURL }}">RSS</a><a href="{{ site.Params.github }}">GitHub</a></nav>
   </header>
-  <p class="hint"><button type="button" id="hint-open"><b>모니터</b>를 누르면 글 목록이 떠요</button><span class="drag"><span class="dot" aria-hidden="true"> · </span>끌어서 방을 둘러볼 수 있어요</span></p>
+  <p class="hint"><button type="button" id="hint-open"><b>모니터</b>를 누르면 글 목록이 떠요</button><span class="drag"><span class="dot" aria-hidden="true"> · </span>끌어서 돌려 볼 수 있어요</span></p>
   <div id="tip" hidden><b></b><span></span></div>
   <div class="post" aria-live="polite"><button type="button" id="post-back" aria-label="방으로 돌아가기"><span aria-hidden="true">←</span> 방으로</button><span class="pt"><span class="k" id="post-k"></span><span id="post-t"></span></span><button type="button" class="ic" id="post-prev" aria-label="위 글">↑</button><button type="button" class="ic" id="post-next" aria-label="아래 글">↓</button><a id="post-a" href="#">글 읽기</a></div>
   <nav class="sr" id="index" aria-label="모든 글 (모니터 목록 순서)">{{ range $i, $p := $posts }}<a href="{{ .RelPermalink }}" data-i="{{ $i }}">No.{{ sub $n $i }} {{ .Title }}</a>{{ end }}</nav>
@@ -41,7 +41,8 @@
   </main>
 </div>
 <script type="application/json" id="posts-data">{{ $data | jsonify | safeJS }}</script>
-<script type="application/json" id="links-data">{{ dict "tags" ("tags/" | relURL) "about" ("about/" | relURL) | jsonify | safeJS }}</script>
-<script src="{{ "room/app.js" | relURL }}" defer></script>
+<script type="application/json" id="links-data">{{ dict "tags" ("tags/" | relURL) "about" ("about/" | relURL) "github" site.Params.github | jsonify | safeJS }}</script>
+{{- /* 방을 바꾼 직후에 예전 뷰어가 캐시에서 나와 새 방 파일과 어긋나지 않게, 파일 시각을 주소에 붙인다 */}}
+<script src="{{ "room/app.js" | relURL }}?v={{ (os.Stat "themes/egowa-room/static/room/app.js").ModTime.Unix }}" defer></script>
 </body>
 </html>

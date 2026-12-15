@@ -37,7 +37,7 @@ a{color:inherit}
 .post a,.post button{font:inherit;font-size:15px;font-weight:600;border-radius:999px;padding:11px 18px;min-height:44px;cursor:pointer;text-decoration:none;border:1px solid rgba(255,255,255,.22);background:rgba(14,15,20,.7);color:var(--ink)}
 .post a{background:var(--acc);color:#0b0e1c;border-color:transparent}
 .post .ic{width:44px;padding:0;font-size:22px;line-height:1}
-#load{position:fixed;inset:0;display:none;place-items:center;z-index:9;background:var(--bg)}
+#load{position:fixed;inset:0;display:none;place-items:center;z-index:9;background:#090706}
 .loading #load{display:grid}
 #load div{width:min(260px,60vw)}
 #load p{margin:0 0 12px;color:var(--mute);font-size:15px}

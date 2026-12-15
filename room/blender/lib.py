@@ -376,3 +376,91 @@ class Batch:
         if not smooth:
             for p in o.data.polygons: p.use_smooth = False
         return o
+
+# ───────────── 장난감 방(유리 상자 디오라마)용 ─────────────
+def hexc(h):
+    """'#rrggbb'(sRGB) → 선형 RGB 튜플."""
+    h = h.lstrip('#'); f = lambda v: (v / 12.92) if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+    return tuple(f(int(h[i:i + 2], 16) / 255) for i in (0, 2, 4))
+
+def toy(name, color, rough=.48, coat=.12, metal=0., sheen=0.):
+    """매끈한 장난감(점토·플라스틱) 재질. color는 '#rrggbb' 또는 선형 RGB."""
+    c = hexc(color) if isinstance(color, str) else color
+    m = mat(name, c, rough=rough, metal=metal, coat=coat)
+    b = next(n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    b.inputs['Coat Roughness'].default_value = .25
+    if sheen:
+        b.inputs['Sheen Weight'].default_value = sheen; b.inputs['Sheen Roughness'].default_value = .5
+    return m
+
+def glow(name, color, strength, base=None, rough=.4):
+    """스스로 빛나는 물체(전등갓, LED 띠): 바탕색 + 발광."""
+    c = hexc(color) if isinstance(color, str) else color
+    m, nt, b = node_mat(name)
+    b.inputs['Base Color'].default_value = (*(hexc(base) if isinstance(base, str) else (base or c)), 1)
+    b.inputs['Roughness'].default_value = rough
+    b.inputs['Emission Color'].default_value = (*c, 1); b.inputs['Emission Strength'].default_value = strength
+    m.diffuse_color = (*c, 1)
+    return m
+
+def vcol_mat(name, rough=.5, coat=.1, paper=None, grain=0.):
+    """꼭짓점 색(colour)을 그대로 쓰는 재질 (책, 마루 조각, 자판). paper를 주면 위를 보는 면은 그 색(책 윗면의 종이)."""
+    m, nt, b = node_mat(name)
+    ca = nt.nodes.new('ShaderNodeVertexColor'); ca.layer_name = 'colour'
+    col = ca.outputs['Color']
+    if grain:
+        tc = nt.nodes.new('ShaderNodeTexCoord'); mp = nt.nodes.new('ShaderNodeMapping'); mp.inputs['Scale'].default_value = (1.5, 22, 22)
+        nt.links.new(tc.outputs['Object'], mp.inputs['Vector'])
+        n = nt.nodes.new('ShaderNodeTexNoise'); n.inputs['Scale'].default_value = 2.2; n.inputs['Detail'].default_value = 3; n.inputs['Distortion'].default_value = 1.2
+        nt.links.new(mp.outputs['Vector'], n.inputs['Vector'])
+        r = nt.nodes.new('ShaderNodeMapRange'); r.inputs['To Min'].default_value = 1 - grain; r.inputs['To Max'].default_value = 1 + grain * .6
+        nt.links.new(n.outputs['Fac'], r.inputs['Value']); col = _mix(nt, col, r.outputs['Result'])
+    if paper:
+        geo = nt.nodes.new('ShaderNodeNewGeometry'); sn = nt.nodes.new('ShaderNodeSeparateXYZ'); nt.links.new(geo.outputs['Normal'], sn.inputs[0])
+        top = nt.nodes.new('ShaderNodeMath'); top.operation = 'GREATER_THAN'; top.inputs[1].default_value = .7; nt.links.new(sn.outputs['Z'], top.inputs[0])
+        col = _mix(nt, col, hexc(paper) if isinstance(paper, str) else paper, 'MIX'); nt.links.new(top.outputs[0], col.node.inputs['Factor'])
+    nt.links.new(col, b.inputs['Base Color'])
+    b.inputs['Roughness'].default_value = rough
+    if coat: b.inputs['Coat Weight'].default_value = coat; b.inputs['Coat Roughness'].default_value = .25
+    return m
+
+def lathe(name, profile, loc, m=None, seg=32, rot=(0, 0, 0), cap=True, smooth=True):
+    """(반지름, 높이) 점들을 Z축 둘레로 돌려 만든 회전체 (화분, 컵, 전등갓)."""
+    bm = bmesh.new(); rings = []
+    for r, z in profile:
+        rings.append([bm.verts.new((r * math.cos(2 * math.pi * i / seg), r * math.sin(2 * math.pi * i / seg), z)) for i in range(seg)])
+    for a, b_ in zip(rings, rings[1:]):
+        for i in range(seg): bm.faces.new((a[i], a[(i + 1) % seg], b_[(i + 1) % seg], b_[i]))
+    if cap:
+        if profile[0][0] > 1e-6: bm.faces.new(reversed(rings[0]))
+        if profile[-1][0] > 1e-6: bm.faces.new(rings[-1])
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    o = mesh_obj(name, bm, []); o.location = loc; o.rotation_euler = rot
+    return finish(o, m, 0, smooth=smooth, angle=50)
+
+def blob(name, size, loc, m=None, rot=(0, 0, 0), levels=2, pinch=1.):
+    """모서리가 없는 말랑한 덩어리(방석, 과자 봉지): 상자를 서브디비전한 것. pinch<1이면 위가 좁다."""
+    bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges, cuts=1, use_grid_fill=True)
+    for v in bm.verts:
+        if v.co.z > 0: v.co.x *= pinch; v.co.y *= pinch
+    bmesh.ops.scale(bm, vec=Vector(size), verts=bm.verts)
+    o = mesh_obj(name, bm, []); o.location = loc; o.rotation_euler = rot
+    sd = o.modifiers.new('sub', 'SUBSURF'); sd.levels = levels; sd.render_levels = levels
+    return finish(o, m, 0, angle=80)
+
+def torus(name, R, r, loc, m=None, rot=(0, 0, 0), seg=28, ring=10, arc=1.):
+    """도넛(또는 arc<1이면 일부). 바퀴, 손잡이, 머리띠."""
+    bm = bmesh.new(); n = max(3, int(seg * arc)); rows = []
+    for i in range(n + (0 if arc >= 1 else 1)):
+        a = 2 * math.pi * arc * i / n; c = Vector((math.cos(a), math.sin(a), 0))
+        rows.append([bm.verts.new(c * (R + r * math.cos(2 * math.pi * j / ring)) + Vector((0, 0, r * math.sin(2 * math.pi * j / ring)))) for j in range(ring)])
+    for i in range(len(rows) - (0 if arc >= 1 else 1)):
+        a, b_ = rows[i], rows[(i + 1) % len(rows)]
+        for j in range(ring): bm.faces.new((a[j], b_[j], b_[(j + 1) % ring], a[(j + 1) % ring]))
+    if arc < 1:
+        bm.faces.new(reversed(rows[0])); bm.faces.new(rows[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    o = mesh_obj(name, bm, []); o.location = loc; o.rotation_euler = rot
+    return finish(o, m, 0, angle=80)
