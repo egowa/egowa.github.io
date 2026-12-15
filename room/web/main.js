@@ -19,6 +19,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 const $ = q => document.querySelector(q);
 const root = document.documentElement;
 const ASSETS = root.dataset.assets || 'assets/';
+const VQ = root.dataset.v ? '?v=' + root.dataset.v : '';   // 방 파일 한 벌의 판 번호 (첫 화면의 미리 받기 주소와 같아야 한다)
 const posts = JSON.parse($('#posts-data').textContent);
 const LINKS = JSON.parse(($('#links-data') || { textContent: '{}' }).textContent);
 const BASE = root.dataset.base || 'https://egowa.github.io/posts/';
@@ -60,7 +61,7 @@ else goRoom();
 async function boot() {
   root.classList.add('loading');
   const bar = $('#load i');
-  const meta = await (await fetch(ASSETS + 'scene.json')).json();
+  const meta = await (await fetch(ASSETS + 'scene.json' + VQ)).json();
   const V = a => new Vector3(...a);
   let raf = 0, running = false, last = performance.now(), ledT = 0, skip = false, minuteT = 0, hitchUntil = 0, texDirty = false;
   const rad = MathUtils.degToRad;
@@ -81,13 +82,13 @@ async function boot() {
   const manager = new LoadingManager();
   manager.onProgress = (_, done, total) => { bar.style.width = `${Math.round(done / total * 100)}%`; };
   const tl = new TextureLoader(manager);
-  const loadTex = (name, flip = false, srgb = true) => new Promise((res, rej) => tl.load(ASSETS + name, t => { t.flipY = flip; t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace; t.anisotropy = ANISO; res(t); }, undefined, rej));
+  const loadTex = (name, flip = false, srgb = true) => new Promise((res, rej) => tl.load(ASSETS + name + VQ, t => { t.flipY = flip; t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace; t.anisotropy = ANISO; res(t); }, undefined, rej));
   const GROUPS = meta.bake_groups || ['shell', 'floor', 'desk'];
   // 휴대폰(터치 위주이거나 화면이 작은 기기)은 4096 라이트맵 대신 절반 크기 판을 받는다 (첫 화면 미리 받기와 같은 규칙)
   const SMALL = matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
   const texName = g => (SMALL && (meta.mobile_tex || []).includes(g)) ? `bake_${g}_m.webp` : `bake_${g}.webp`;
   const loader = new GLTFLoader(manager); loader.setMeshoptDecoder(MeshoptDecoder);
-  const [gltf, ...tBaked] = await Promise.all([loader.loadAsync(ASSETS + 'room.glb'), ...GROUPS.map(g => loadTex(texName(g)))]);
+  const [gltf, ...tBaked] = await Promise.all([loader.loadAsync(ASSETS + 'room.glb' + VQ), ...GROUPS.map(g => loadTex(texName(g)))]);
   const baked = Object.fromEntries(GROUPS.map((g, i) => ['baked_' + g, tBaked[i]]));
   let chair = null;   // 모니터로 다가갈 때 시야를 가리지 않게 흐리게 지운다
   // 구운 텍스처는 화면보다 촘촘해서 밉맵으로 줄여 읽는데, 그러면 작은 UV 섬(잎, 소품) 가장자리에 이웃 섬 색이 스민다. 한 단계쯤 또렷한 쪽으로 읽는다
@@ -196,7 +197,9 @@ async function boot() {
 
   /* ───────── 후처리: 장면 → 밝은 곳 1/4 · 1/8 번짐 + 위아래 흐림 → 합성(비네팅, 필름 입자, sRGB) ───────── */
   const isMobile = matchMedia('(pointer: coarse)').matches;
-  const rtScene = new WebGLRenderTarget(4, 4, { type: HalfFloatType, samples: 0 });
+  // 자판, 전선, 꼬마전구처럼 몇 픽셀짜리 도형이 카메라가 조금만 움직여도 깜빡이지 않게 장면은 MSAA로 그린다.
+  // 해상도가 높을 때(기기 배율 1.75 이상)는 2배, 낮을 때는 4배: 내장 그래픽에서도 버틸 만큼만 쓴다 (applySize 에서 정한다)
+  const rtScene = new WebGLRenderTarget(4, 4, { type: HalfFloatType, samples: 2 });
   const rtA = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: false }), rtB = rtA.clone(), rtC = rtA.clone(), rtD = rtA.clone(), rtS = rtA.clone(), rtT = rtA.clone();
   [rtA, rtB, rtC, rtD, rtS, rtT].forEach(r => { r.texture.minFilter = r.texture.magFilter = LinearFilter; r.texture.generateMipmaps = false; });
   const fsCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -461,6 +464,8 @@ async function boot() {
     const w = innerWidth, h = innerHeight;
     renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
     const W = Math.max(1, Math.round(w * pr)), H = Math.max(1, Math.round(h * pr));
+    const msaa = isMobile || pr >= 1.75 ? 2 : 4;
+    if (rtScene.samples !== msaa) { rtScene.samples = msaa; rtScene.dispose(); }
     rtScene.setSize(W, H);
     const qw = Math.max(1, W >> 2), qh = Math.max(1, H >> 2), ew = Math.max(1, W >> 3), eh = Math.max(1, H >> 3);
     rtA.setSize(qw, qh); rtB.setSize(qw, qh); rtC.setSize(ew, eh); rtD.setSize(ew, eh);

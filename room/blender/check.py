@@ -18,10 +18,14 @@ def key(n):
     return re.sub(r'\d+$', '', k)
 # 일부러 맞물린 조립체 묶음 (가구 몸통과 다리처럼 한 덩어리로 만든 것): 이 안에서는 간섭을 따지지 않는다
 FAMILY = [('desk_',), ('mon_main',), ('mon_side',), ('chair_',), ('shell_', 'floor_'), ('bc_side', 'bc_back', 'bc_board'), ('rack_body', 'rack_wheel', 'rack_face'),
-          ('ns_shelf', 'ns_bracket', 'ns_led'), ('ws_shelf', 'ws_bracket', 'ws_led'), ('peg_board', 'peg_holes', 'peg_hook', 'peg_shelf'), ('wb_frame', 'wb_board', 'wb_tray'),
+          ('ns_shelf', 'ns_bracket', 'ns_led'), ('ws_shelf', 'ws_bracket', 'ws_led'), ('peg_board', 'peg_face', 'peg_hook', 'peg_shelf'), ('wb_frame', 'wb_board', 'wb_tray'),
           ('poster_',), ('pc_case', 'pc_fan', 'pc_hub'), ('kb_case', 'kb_keys'), ('lamp_',), ('rug_',), ('fl_pot', 'fl_stem', 'fl_leaf'), ('fl_box',), ('fl_slipper',), ('fl_robot',),
           ('bc_speaker', 'bc_spk'), ('rack_router', 'rack_ant'), ('ws_box',), ('table_', 'shell_plinth')]
+# 한 조립체 안이어도 서로 파고들면 안 되는 짝 (의자 받침대가 방석을 뚫는다든지)
+DENY = [('dk_hp_band', 'dk_hp_cup'), ('dk_hp_band', 'dk_hp_pad'), ('dk_hp_cup', 'dk_hp_pole'), ('dk_hp_pad', 'dk_hp_pole'), ('chair_stay', 'chair_seat'), ('chair_stay', 'chair_pad'), ('ns_bracket', 'ns_led'), ('ws_bracket', 'ws_led')]
+ALL = bool(_os.environ.get('CHECK_ALL'))   # CHECK_ALL=1 이면 조립체 안쪽(일부러 맞물린 곳)까지 전부 적는다: 새 가구를 만들었을 때 한 번 훑어본다
 def family(n):
+    if ALL: return n
     for i, pre in enumerate(FAMILY):
         if n.startswith(pre): return i
     return key(n)
@@ -32,6 +36,7 @@ def plant_part(n):
     if not m: return None
     return (m.group(1), m.group(2) or '') if m.group(1) else ('fl_plant', m.group(4))
 def skip(a, b):
+    if any((a.startswith(x) and b.startswith(y)) or (a.startswith(y) and b.startswith(x)) for x, y in DENY): return False
     pa, pb = plant_part(a), plant_part(b)
     if pa and pb and pa[0] == pb[0]:
         trunk = lambda t: t == '' or bool(re.fullmatch(r'v\d+|soil|b|pot.*|stem\d+', t))

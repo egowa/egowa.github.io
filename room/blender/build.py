@@ -31,6 +31,7 @@ CREAM, HONEY, WALNUT, TERRA, MUSTARD, SAGE, BLUE, INK = '#f1e3cb', '#cf9152', '#
 M_wall = noisy('wallpaint', hexc('#efe0c6'), rough=.75, scale=14, amt=.035, bump=.02)
 M_cream = toy('cream', CREAM); M_white = toy('white', '#f6f1e6', rough=.4)
 M_dark = toy('dark', INK, rough=.42, coat=.2); M_black = toy('black', '#17181c', rough=.35, coat=.3)
+M_lens = toy('lens', '#0b0c0f', rough=.7, coat=0)   # 고글 앞 센서 창: 주변 불빛이 비쳐 갈색으로 뜨지 않게 무광
 M_grey = toy('grey', '#8d9099'); M_slate = toy('slate', '#4a4f5d', rough=.5, coat=.15)
 M_terra = toy('terra', TERRA); M_mustard = toy('mustard', MUSTARD); M_sage = toy('sage', SAGE); M_blue = toy('blue', BLUE)
 M_leaf = toy('leaf', '#6f9a58', rough=.5, coat=.2); M_leaf2 = toy('leaf2', '#4f7f4a', rough=.5, coat=.2); M_soil = toy('soil', '#4a3528', rough=.9, coat=0)
@@ -43,7 +44,7 @@ W_table = wood_set('tabletop', hexc('#3a2a22'), hexc('#241812'), rough=.38, coat
 M_planks = vcol_mat('planks', rough=.46, coat=.15, grain=.1)
 M_books = vcol_mat('books', rough=.55, coat=.08, paper='#efe6d2')
 M_keys = vcol_mat('keys', rough=.45, coat=.15)
-M_shade = glow('shade', '#ff9440', 2., base='#ffd9a3')
+M_shade = glow('shade', '#ff9440', 1.2, base='#ffd9a3')
 M_led_warm = glow('ledwarm', '#ffb060', 14.)
 M_fan = glow('fan', '#6fd0ff', 5.)
 M_candle = glow('bulb', '#ffb45e', 10.)
@@ -52,6 +53,7 @@ M_scr_side = img_mat('screen_term', T + 'screen_term.png', emissive_main=3., glo
 M_rackface = img_mat('rack_unit', T + 'rack_unit.png', rough=.4, em_path=T + 'rack_unit_em.png', em_strength=3.)
 M_board = img_mat('print_board', T + 'whiteboard.png', rough=.25)
 M_poster = img_mat('print_poster', T + 'poster.png', rough=.6)
+M_pegface = img_mat('print_peg', T + 'pegboard.png', rough=.5)
 M_notes = [img_mat(f'note{i}', T + f'note{i}.png', rough=.8) for i in range(6)]
 
 def rb(name, x0, x1, y0, y1, z0, z1, m=None, r=.02, seg=3, wset=None):
@@ -95,8 +97,8 @@ rb('shell_base_n', -IN, OUT - .02, IN - .035, IN + .01, 0, .13, r=.02, wset=W_wa
 
 # ───────────── 식물 ─────────────
 def pot(name, c, r=.09, h=.125, m=None):
-    lathe(name, [(r * .72, 0), (r * .98, h * .12), (r, h * .86), (r * 1.1, h * .9), (r * 1.1, h), (r * .9, h), (r * .9, h * .9)], c, m or M_terra, seg=24)
-    cyl(name + '_soil', r * .9, .01, Vector(c) + Vector((0, 0, h * .88)), M_soil, verts=20, bevel=0)
+    lathe(name, [(r * .72, 0), (r * .98, h * .12), (r, h * .86), (r * 1.1, h * .9), (r * 1.1, h), (r * .9, h), (r * .9, h * .9)], c, m or M_terra, seg=48)
+    cyl(name + '_soil', r * .9, .01, Vector(c) + Vector((0, 0, h * .88)), M_soil, verts=48, bevel=0)
 def succulent(name, c, s=1., m=None, pm=None):
     """꽃처럼 펼쳐진 다육이: 바깥 잎 여섯 장과 안쪽 잎 석 장. 잎끼리 겹치지 않게 간격과 높이를 둔다."""
     s *= 1.4; pot(name, c, .06 * s, .085 * s, pm); z = c[2] + .085 * s
@@ -190,7 +192,7 @@ def monitor(name, w, h, smat, stand=.075, screen_name=None):
     box(name + '_bezel', (w + .075, .08, h + .075), (0, 0, zc), M_dark, bevel=.036, seg=5)
     plane(screen_name or name + '_screen', w, h, (0, -.0405, zc), smat)
     box(name + '_neck', (.09, .06, stand + h * .4), (0, .06, (stand + h * .4) / 2 + .012), M_dark, bevel=.022)
-    cyl(name + '_foot', .14, .034, (0, .03, .017), M_dark, verts=32, bevel=.013)
+    cyl(name + '_foot', .14, .034, (0, .03, .017), M_dark, verts=48, bevel=.013)
     return zc
 MAIN_W, MAIN_H = .72, .405
 with Grp() as g: MAIN_ZC = monitor('mon_main', MAIN_W, MAIN_H, M_scr_main)
@@ -218,19 +220,19 @@ sphere('mouse', .046, (.22, .775, DESK_Z + .008 + .0255), M_white, seg=16, rings
 
 # ───────────── 스탠드 (방의 주 조명) ─────────────
 LAMP = Vector((-1.0, .2, DESK_Z))
-cyl('lamp_base', .11, .04, LAMP + Vector((0, 0, .02)), M_brass, verts=32, bevel=.015)
+cyl('lamp_base', .11, .04, LAMP + Vector((0, 0, .02)), M_brass, verts=48, bevel=.015)
 cyl('lamp_stem', .018, .34, LAMP + Vector((0, 0, .2)), M_brass, verts=14, bevel=0)
-lathe('lamp_shade', [(.1, .34), (.19, .34), (.197, .352), (.125, .6), (.118, .6), (.186, .354)], LAMP, M_shade, seg=40, cap=False)
+lathe('lamp_shade', [(.1, .34), (.19, .34), (.197, .352), (.125, .6), (.118, .6), (.186, .354)], LAMP, M_shade, seg=56, cap=False)
 sphere('lamp_bulb', .045, LAMP + Vector((0, 0, .44)), M_candle, seg=12, rings=8)
 
 # ───────────── 책상 위 소품 ─────────────
 def mug(name, c, m, r=.055, h=.11):
-    lathe(name, [(r * .85, 0), (r, .01), (r, h), (r * .86, h), (r * .86, .012)], c, m, seg=24)
+    lathe(name, [(r * .85, 0), (r, .01), (r, h), (r * .86, h), (r * .86, .012)], c, m, seg=40)
     torus(name + '_h', .032, .011, Vector(c) + Vector((r - .004, 0, h * .5)), m, rot=(rad(90), rad(90), 0), seg=20, ring=8, arc=.5)
-    cyl(name + '_tea', r * .85, .004, Vector(c) + Vector((0, 0, h * .8)), toy(name + '_teac', '#6b4428', rough=.2, coat=.5), verts=20, bevel=0)
+    cyl(name + '_tea', r * .85, .004, Vector(c) + Vector((0, 0, h * .8)), toy(name + '_teac', '#6b4428', rough=.2, coat=.5), verts=40, bevel=0)
 def can(name, c, m, lying=0.):
-    o = cyl(name, .038, .14, Vector(c) + Vector((0, 0, .07 if not lying else .038)), m, verts=20, bevel=.009)
-    t = cyl(name + '_top', .032, .004, Vector(c) + Vector((0, 0, .141 if not lying else .038)), M_metal, verts=20, bevel=0)
+    o = cyl(name, .038, .14, Vector(c) + Vector((0, 0, .07 if not lying else .038)), m, verts=32, bevel=.009)
+    t = cyl(name + '_top', .032, .004, Vector(c) + Vector((0, 0, .141 if not lying else .038)), M_metal, verts=32, bevel=0)
     if lying:
         o.rotation_euler = (rad(90), 0, lying); t.rotation_euler = (rad(90), 0, lying); t.location += Vector((math.sin(lying) * .071, -math.cos(lying) * .071, 0)) * -1
 def duck(name, c, yaw=0.):
@@ -254,20 +256,26 @@ succulent('dk_succ', (-.95, -.38, zt), s=.9, pm=M_cream)
 duck('dk_duck', (-.0, .965, DESK_Z + .127), yaw=rad(-55))
 # 헤드폰 걸이
 HP = Vector((-.78, .38, DESK_Z))
-cyl('dk_hp_base', .06, .02, HP + Vector((0, 0, .01)), M_cream, verts=24, bevel=.006)
+cyl('dk_hp_base', .06, .02, HP + Vector((0, 0, .01)), M_cream, verts=40, bevel=.006)
 cyl('dk_hp_pole', .012, .24, HP + Vector((0, 0, .13)), M_cream, verts=12, bevel=0)
 cyl('dk_hp_arm', .014, .07, HP + Vector((0, 0, .256)), M_cream, rot=(0, rad(90), 0), verts=14, bevel=.004)
 with Grp() as g:
-    torus('dk_hp_band', .085, .012, (0, 0, 0), M_dark, rot=(rad(90), 0, 0), seg=28, ring=8, arc=.5)
-    for sx in (-1, 1): cyl(f'dk_hp_cup{sx}', .048, .035, (sx * .09, 0, -.012), M_terra, rot=(0, rad(90), 0), verts=20, bevel=.012)
+    # 머리띠는 귀덮개 위에서 끝나고(귀덮개를 뚫지 않는다), 짧은 이음대가 귀덮개 윗면에 꽂힌다. 귀덮개 안쪽에는 어두운 쿠션
+    o = torus('dk_hp_band', .085, .009, (0, 0, 0), M_dark, seg=30, ring=10, arc=150 / 360)
+    o.matrix_basis = Matrix.Rotation(rad(90), 4, 'X') @ Matrix.Rotation(rad(15), 4, 'Z')
+    ex, ez = .085 * math.cos(rad(15)), .085 * math.sin(rad(15))      # 머리띠 끝 자리
+    for sx in (-1, 1):
+        cyl(f'dk_hp_yoke{sx}', .0065, ez + .012, (sx * ex, 0, (ez - .012) / 2 + .003), M_dark, verts=12, bevel=0)
+        cyl(f'dk_hp_cup{sx}', .045, .03, (sx * (ex + .004), 0, -.045 - .004), M_terra, rot=(0, rad(90), 0), verts=28, bevel=.011)
+        cyl(f'dk_hp_pad{sx}', .037, .02, (sx * (ex - .019), 0, -.045 - .004), M_dark, rot=(0, rad(90), 0), verts=24, bevel=.008)
 for o in g.objs: o.matrix_basis = Matrix.Scale(1.2, 4) @ o.matrix_basis
-g.place(HP + Vector((0, 0, .27 - (.085 - .012) * 1.2 + .0005)), rad(90))
+g.place(HP + Vector((0, 0, .27 - (.085 - .009) * 1.2 + .0005)), rad(90))
 # 캔, 과자, 포스트잇 뭉치, 공책과 펜
 can('dk_can0', (.45, 1.13, DESK_Z), M_blue); can('dk_can1', (.34, 1.155, DESK_Z), M_terra)
 blob('dk_snack', (.19, .14, .07), (.42, .965, DESK_Z + .035), M_mustard, rot=(0, 0, rad(25)), levels=2, pinch=.8)
 box('dk_notepad', (.1, .1, .03), (-.72, .72, DESK_Z + .015), toy('npad', '#f7dc74'), bevel=.004, rot=(0, 0, rad(12)))
 box('dk_notebook', (.16, .2, .016), (-.3, .985, DESK_Z + .008), M_blue, bevel=.006, rot=(0, 0, rad(-8)))
-cyl('dk_pen', .006, .14, (-.1, .97, DESK_Z + .006), M_terra, rot=(rad(90), 0, rad(20)), verts=10, bevel=.002)
+cyl('dk_pen', .0065, .14, (.052, .74, DESK_Z + .0065), M_terra, rot=(rad(90), 0, rad(6)), verts=14, bevel=.002)
 # 하드디스크 더미 (작은 NAS 흉내)
 for k in range(3): box(f'dk_hdd{k}', (.19, .14, .04), (-1.02, .52, DESK_Z + .022 + k * .043), M_grey if k % 2 else M_slate, bevel=.012, rot=(0, 0, rad(4 - k * 5)))
 # 모니터 베젤 오른쪽에 붙은 포스트잇 (화면은 가리지 않는다)
@@ -292,19 +300,22 @@ tube('pc_cable2', [(.34, 1.165, .42), (.4, 1.2, .36), (.49, 1.233, .32), (.6, 1.
 NS_Z, NS_X0, NS_X1, NS_D = 1.57, -1.2, .34, .27
 rb('ns_shelf', NS_X0, NS_X1, IN - NS_D, IN, NS_Z - .07, NS_Z, r=.03, seg=4, wset=W_honey)
 for i, x in enumerate((NS_X0 + .2, NS_X1 - .08)):
-    rb(f'ns_bracket{i}', x - .03, x + .03, IN - NS_D + .05, IN, NS_Z - .2, NS_Z - .05, r=.024, wset=W_walnut)
+    rb(f'ns_bracket{i}', x - .03, x + .03, IN - NS_D + .085, IN, NS_Z - .2, NS_Z - .05, r=.024, wset=W_walnut)
 rb('ns_led', NS_X0 + .06, NS_X1 - .06, IN - NS_D + .04, IN - NS_D + .065, NS_Z - .084, NS_Z - .068, M_led_warm, r=.005, seg=1)
 succulent('ns_succ', (NS_X0 + .14, IN - .13, NS_Z), 1.)
 book_row('ns_books0', (NS_X0 + .3, IN - .005, NS_Z), (1, 0, 0), (0, 1, 0), .4)
 cactus('ns_cactus', (NS_X0 + .87, IN - .13, NS_Z), 1., pm=M_cream)
-# VR 헤드셋: 선반에 내려놓은 몸체와 뒤로 도는 머리띠 (벽에 닿지 않는 길이)
+# VR 헤드셋: 흰 몸체 앞면에 세로로 긴 검은 센서 창 셋, 얼굴 쪽 검은 쿠션, 옆 팔에서 이어지는 뒤 머리띠와 위 머리띠
 with Grp() as g:
-    box('ns_vr_body', (.2, .1, .105), (0, 0, .0525), M_white, bevel=.035, seg=4)
-    box('ns_vr_face', (.165, .02, .075), (0, -.048, .0525), M_black, bevel=.008, seg=2)
-    o = torus('ns_vr_strap', .096, .011, (0, .04, .06), M_grey, seg=24, ring=8, arc=.5); o.scale = (1, .62, 1)
-    for sx in (-1, 1): sphere(f'ns_vr_cam{sx}', .008, (sx * .07, -.058, .078), M_dark, seg=8, rings=6)
+    box('ns_vr_body', (.19, .075, .095), (0, 0, .0475), M_white, bevel=.034, seg=5)
+    for i, x in enumerate((-.048, 0, .048)):
+        box(f'ns_vr_lens{i}', (.023, .008, .05), (x, -.0375, .05), M_lens, bevel=.0038, seg=3)
+    box('ns_vr_pad', (.16, .03, .078), (0, .048, .0475), M_dark, bevel=.014, seg=3)
+    for sx in (-1, 1): box(f'ns_vr_arm{sx}', (.016, .09, .03), (sx * .098, .068, .052), M_white, bevel=.007, seg=2)
+    o = torus('ns_vr_strap', .098, .01, (0, .108, .052), M_grey, seg=24, ring=8, arc=.5); o.scale = (1, .38, 1.6)
+    tube('ns_vr_top', [(0, .03, .09), (0, .075, .122), (0, .125, .1), (0, .143, .06)], .008, M_grey, res=8)
 for o in g.objs: o.matrix_basis = Matrix.Scale(1.3, 4) @ o.matrix_basis
-g.place((NS_X0 + 1.15, IN - .165, NS_Z), rad(-8))
+g.place((NS_X0 + 1.15, IN - .205, NS_Z), rad(-8))
 book_row('ns_books1', (NS_X1 - .22, IN - .005, NS_Z), (1, 0, 0), (0, 1, 0), .19, lean_end=True)
 
 # ───────────── 북쪽 벽 동쪽: 화이트보드와 서버 랙 ─────────────
@@ -338,7 +349,7 @@ tube('rack_cable1', [RT + Vector((0, .078, .025)), RT + Vector((.015, .16, .06))
 WS_Z, WS_Y0, WS_Y1, WS_D = 1.6, -.5, .62, .27
 rb('ws_shelf', -IN, -IN + WS_D, WS_Y0, WS_Y1, WS_Z - .07, WS_Z, r=.03, seg=4, wset=W_honey)
 for i, y in enumerate((WS_Y0 + .16, WS_Y1 - .16)):
-    rb(f'ws_bracket{i}', -IN, -IN + WS_D - .05, y - .03, y + .03, WS_Z - .2, WS_Z - .05, r=.024, wset=W_walnut)
+    rb(f'ws_bracket{i}', -IN, -IN + WS_D - .085, y - .03, y + .03, WS_Z - .2, WS_Z - .05, r=.024, wset=W_walnut)
 rb('ws_led', -IN + WS_D - .065, -IN + WS_D - .04, WS_Y0 + .06, WS_Y1 - .06, WS_Z - .084, WS_Z - .068, M_led_warm, r=.005, seg=1)
 book_row('ws_books0', (-IN + .005, WS_Y1 - .04, WS_Z), (0, -1, 0), (-1, 0, 0), .42)
 rb('ws_box', -IN + .03, -IN + .23, -.16, .12, WS_Z, WS_Z + .17, M_card, r=.02)
@@ -347,12 +358,10 @@ pothos('ws_pothos', (-IN + .135, WS_Y0 + .12, WS_Z), [((0, -.17), .36), ((.19, -
 # 걸이판
 PG_Y0, PG_Y1, PG_Z0, PG_Z1 = -.38, .5, .95, 1.385
 rb('peg_board', -IN, -IN + .025, PG_Y0, PG_Y1, PG_Z0, PG_Z1, M_cream, r=.012, seg=3)
-pb = Batch('peg_holes', [M_dark])
-for iy in range(11):
-    for iz in range(5): pb.box((.004, .014, .014), (-IN + .026, PG_Y0 + .06 + iy * .076, PG_Z0 + .06 + iz * .076))
-pb.build()
+# 구멍은 판 앞면에 그림으로 붙인다 (textures.py 의 pegboard: 구멍 간격·자리는 거기 인자와 맞춘다)
+o = plane('peg_face', PG_Y1 - PG_Y0 - .03, PG_Z1 - PG_Z0 - .03, (-IN + .0265, (PG_Y0 + PG_Y1) / 2, (PG_Z0 + PG_Z1) / 2), M_pegface); o.rotation_euler = (rad(90), 0, rad(90))
 rb('peg_shelf', -IN + .02, -IN + .13, PG_Y0 + .06, PG_Y0 + .38, PG_Z0 + .12, PG_Z0 + .145, r=.01, wset=W_walnut)
-lathe('peg_cup', [(.034, 0), (.04, .008), (.04, .09), (.034, .09), (.034, .01)], (-IN + .075, PG_Y0 + .13, PG_Z0 + .145), M_blue, seg=20)
+lathe('peg_cup', [(.034, 0), (.04, .008), (.04, .09), (.034, .09), (.034, .01)], (-IN + .075, PG_Y0 + .13, PG_Z0 + .145), M_blue, seg=36)
 for i, (m, a) in enumerate(((M_terra, .12), (M_mustard, -.1), (M_sage, .02))): cyl(f'peg_pencil{i}', .006, .13, (-IN + .075 + a * .12, PG_Y0 + .13 + (i - 1) * .014, PG_Z0 + .222), m, rot=(a, a * .6, 0), verts=8, bevel=.002)
 cactus('peg_cactus', (-IN + .08, PG_Y0 + .3, PG_Z0 + .145), .62, pm=M_cream, arm=(0, 1))
 for i, y in enumerate((.12, .3)):
@@ -398,7 +407,7 @@ with Grp() as g:
     cyl('chair_post', .024, .3, (0, 0, .27), M_metal, verts=12, bevel=0)
     cyl('chair_plate', .15, .03, (0, 0, .412), W_walnut['X'], verts=28, bevel=.012)
     blob('chair_seat', (.56, .54, .2), (0, 0, .51), M_fabric, levels=3)
-    for sx in (-1, 1): box(f'chair_stay{sx}', (.035, .04, .42), (sx * .14, .255, .62), W_walnut['Z'], bevel=.014, rot=(rad(-8), 0, 0))
+    tube('chair_stay', [(0, .06, .385), (0, .3, .385), (0, .395, .43), (0, .415, .6), (0, .395, .8), (0, .36, .87)], .022, toy('chairstay', WALNUT, rough=.45, coat=.2), res=10, ring=10)
     blob('chair_back', (.54, .15, .42), (0, .31, .87), toy('chairwood', HONEY, rough=.45, coat=.2), rot=(rad(-8), 0, 0), levels=3)
     blob('chair_pad', (.46, .1, .34), (0, .25, .88), M_fabric, rot=(rad(-8), 0, 0), levels=3)
 for o in g.objs: o.matrix_basis = Matrix.Scale(1.1, 4) @ o.matrix_basis
@@ -421,15 +430,15 @@ cyl('fl_robot_top', .075, .02, RV + Vector((0, 0, .082)), M_dark, verts=28, beve
 sphere('fl_robot_led', .014, RV + Vector((.1, -.08, .075)), M_fan, seg=8, rings=6, scale=(1, 1, .5))
 # 큰 화분 (랙 앞): 잎마다 방향과 높이를 달리해 서로 겹치지 않게, 랙 쪽으로는 뻗지 않게
 FP = Vector((1.02, .3, 0))
-lathe('fl_pot', [(.1, 0), (.14, .02), (.17, .26), (.185, .27), (.185, .3), (.15, .3), (.15, .26)], FP, M_cream, seg=32)
-cyl('fl_pot_soil', .15, .01, FP + Vector((0, 0, .265)), M_soil, verts=24, bevel=0)
+lathe('fl_pot', [(.1, 0), (.14, .02), (.17, .26), (.185, .27), (.185, .3), (.15, .3), (.15, .26)], FP, M_cream, seg=56)
+cyl('fl_pot_soil', .15, .01, FP + Vector((0, 0, .265)), M_soil, verts=48, bevel=0)
 for k, (deg, reach, L) in enumerate(((150, .17, .28), (212, .2, .46), (268, .17, .3), (325, .2, .5), (22, .15, .38), (95, .05, .66))):
     a = rad(deg); dr = Vector((math.cos(a), math.sin(a), 0)); tip = FP + dr * reach + Vector((0, 0, .27 + L))
     tube(f'fl_stem{k}', [FP + dr * .03 + Vector((0, 0, .262)), FP + dr * (.03 + reach * .25) + Vector((0, 0, .27 + L * .6)), tip], .009, M_leaf2, res=6)
     o = sphere(f'fl_leaf{k}', .115, tip + dr * .095 + Vector((0, 0, .03)), M_leaf if k % 2 else M_leaf2, seg=24, rings=12, scale=(1.15, .85, .14)); o.rotation_euler = (0, rad(-18), a)
 
 # ───────────── 꼬마전구 줄 (서쪽 벽 위쪽) ─────────────
-M_fairy = glow('fairy', '#ffc27a', 18.)
+M_fairy = glow('fairy', '#ffc27a', 11.)
 BULBS = []
 def string_lights(name, pts, n, sag=.08):
     path = []
@@ -468,14 +477,14 @@ def light(name, kind, loc, rot, energy, color, size=.1, spot=None):
     return o
 WARM = (1., .64, .34)
 light('L_lamp', 'POINT', LAMP + Vector((0, 0, .42)), (0, 0, 0), 85, WARM, .06)
-light('L_lamp_up', 'SPOT', LAMP + Vector((0, 0, .52)), (rad(180), 0, 0), 26, WARM, .04, (rad(120), .9))
+light('L_lamp_up', 'SPOT', LAMP + Vector((0, 0, .52)), (rad(180), 0, 0), 15, WARM, .04, (rad(120), .9))
 light('L_ns', 'AREA', ((NS_X0 + NS_X1) / 2, IN - NS_D + .05, NS_Z - .08), (rad(25), 0, 0), 22, WARM, .1).data.shape = 'RECTANGLE'
 bpy.data.lights['L_ns'].size = NS_X1 - NS_X0 - .2; bpy.data.lights['L_ns'].size_y = .04
 light('L_ws', 'AREA', (-IN + WS_D - .05, (WS_Y0 + WS_Y1) / 2, WS_Z - .08), (0, rad(-25), 0), 14, WARM, .1).data.shape = 'RECTANGLE'
 bpy.data.lights['L_ws'].size = .04; bpy.data.lights['L_ws'].size_y = WS_Y1 - WS_Y0 - .2
 light('L_fill', 'AREA', (.5, -.5, 4.2), (0, 0, 0), 55, (.62, .72, 1.), 3.2)                       # 유리 천장 너머의 푸르스름한 밤 공기
 light('L_front', 'AREA', (3.2, -3.2, 2.4), (rad(62), 0, rad(45)), 42, (1., .8, .62), 2.5)        # 카메라 쪽에서 살짝 받쳐 주는 빛
-for i, p in enumerate(BULBS[1::3]): light(f'L_fairy{i}', 'POINT', p + Vector((.06, -.06, -.02)), (0, 0, 0), 2.2, WARM, .02)
+for i, p in enumerate(BULBS[1::3]): light(f'L_fairy{i}', 'POINT', p + Vector((.06, -.06, -.02)), (0, 0, 0), 1.5, WARM, .02)
 light('L_mon', 'AREA', MAIN_C + mfwd * .12, ((rad(90)), 0, MAIN_YAW), 7, (.55, .7, 1.), .5)
 light('L_pc', 'POINT', (PC.x, PC.y - .3, .26), (0, 0, 0), .8, (.4, .8, 1.), .05)
 light('L_rack', 'POINT', ((RK_X0 + RK_X1) / 2, RK_Y0 - .25, .5), (0, 0, 0), 1.6, (.5, .7, 1.), .05)
